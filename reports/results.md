@@ -7,7 +7,7 @@ All models are evaluated using identical 5-fold stratified cross-validation (`mo
 | Logistic Regression | `0.7454 +/- 0.0036` | `0.2246 +/- 0.0073` (OOF: `0.2241`) | locked until Day 11 |
 | Logistic Regression + bureau | `0.7503 +/- 0.0031` | `0.2312 +/- 0.0079` (OOF: `0.2307`) | locked until Day 11 |
 | Logistic Regression + all tables | `0.7693 +/- 0.0034` | `0.2532 +/- 0.0071` (OOF: `0.2528`) | locked until Day 11 |
-| XGBoost | TBD | TBD | TBD |
+| XGBoost | `0.7856 +/- 0.0040` | `0.2772 +/- 0.0083` (OOF: `0.2768`) | locked until Day 11 |
 | PyTorch MLP | TBD | TBD | TBD |
 
 - **PR-AUC random baseline (= train default rate):** `0.0807` (`8.0728%`) — Logistic Regression lifts PR-AUC by `2.78x` (`0.2246` vs. `0.0807`), adding credit-bureau features reaches `2.86x` (`0.2312`), and adding all four Home Credit history tables reaches **`3.14x`** (`0.2532`).
@@ -33,3 +33,13 @@ All models are evaluated using identical 5-fold stratified cross-validation (`mo
   6. `INS_DPD_MEAN_365D`: **`0.5770`** (`70.6%` coverage, higher -> higher risk)
   7. `INS_LATE_SHARE_365D`: **`0.5741`** (`70.6%` coverage, higher -> higher risk)
   8. `PA_CREDIT_TO_APP_MEAN`: **`0.5729`** (`94.3%` coverage, higher -> higher risk)
+
+### Day 7 Findings (5-Fold CV XGBoost on Full Feature Table)
+- **CV Delta vs. Day 6 Logistic Regression (`models/cv_folds.npy`, paired folds):** ROC-AUC **`+0.0163`** (`0.7693 -> 0.7856`, `+0.0151` to `+0.0180` across all 5 folds) and PR-AUC **`+0.0240`** (`0.2532 -> 0.2772`, `3.43x` over random baseline `0.0807`; overall OOF ROC-AUC `0.7856`, PR-AUC `0.2768`, mean OOF prediction `0.0802` vs. train default rate `0.0807`).
+- **Early Stopping & Tree Count (`best_iteration`):** Clean inner stratified 90/10 splits (`random_state=42`, outer validation folds untouched) gave per-fold `best_iteration = [1247, 1270, 1360, 1383, 1696]`, **mean `1391.2`** (median `1360.0`), `205` raw features (`192` numeric `float32` + `13` categorical saved in `models/categories.json`).
+- **Top 5 Most Important Features (5-Fold Average Gain Share, `reports/xgb_feature_importance.png`, no feature `> 30%` — max `4.17%` avg gain / `14.98%` total gain):**
+  1. `EXT_SOURCE_2`: **`4.17%`** avg gain share (`14.03%` total gain share)
+  2. `EXT_SOURCE_3`: **`4.08%`** avg gain share (`14.98%` total gain share)
+  3. `CC_UTILIZATION_MEAN_12M`: **`1.60%`** avg gain share (`1.28%` total gain share)
+  4. `EXT_SOURCE_1`: **`1.50%`** avg gain share (`4.99%` total gain share)
+  5. `NAME_CONTRACT_TYPE`: **`1.37%`** avg gain share (`0.30%` total gain share)
