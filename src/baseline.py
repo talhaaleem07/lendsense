@@ -32,20 +32,30 @@ from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from src.features import DROP_COLS, RATIO_COLS, downcast_floats, get_X_y
+from src.features import (
+    DEFAULT_BUREAU_OUT_PATH,
+    DROP_COLS,
+    RATIO_COLS,
+    downcast_floats,
+    get_X_y,
+)
 
 SEED = 42
 N_SPLITS = 5
 C_GRID: tuple[float, ...] = (0.01, 0.1, 1.0)
+BUREAU_C = 0.1
 MAX_ITER = 1000
 MIN_CAT_FREQUENCY = 200
 LEAKAGE_AUC_THRESHOLD = 0.80
+UNIVARIATE_LEAKAGE_THRESHOLD = 0.75
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TRAIN_PATH = PROJECT_ROOT / "data" / "train.parquet"
 DEFAULT_FOLDS_PATH = PROJECT_ROOT / "models" / "cv_folds.npy"
 DEFAULT_OOF_PATH = PROJECT_ROOT / "models" / "oof_logreg.npy"
+DEFAULT_OOF_BUREAU_PATH = PROJECT_ROOT / "models" / "oof_logreg_bureau.npy"
 DEFAULT_META_PATH = PROJECT_ROOT / "models" / "logreg_summary.json"
+DEFAULT_BUREAU_META_PATH = PROJECT_ROOT / "models" / "logreg_bureau_summary.json"
 DEFAULT_MLRUNS_DIR = PROJECT_ROOT / "mlruns"
 
 
@@ -244,10 +254,55 @@ def evaluate_cv(
     }
 
 
+def compute_bureau_univariate_aucs(
+    X: pd.DataFrame,
+    y: pd.Series,
+) -> list[dict[str, object]]:
+    """Compute oriented univariate ROC-AUC (>= 0.5) and coverage for every BU_ feature."""
+    bu_cols = [col for col in X.columns if col.startswith("BU_")]
+    y_arr = y.to_numpy(dtype=np.int64, copy=False)
+    records: list[dict[str, object]] = []
+
+    for col in bu_cols:
+        vals = pd.to_numeric(X[col], errors="coerce").to_numpy(dtype=np.float64)
+        valid = np.isfinite(vals)
+        coverage = float(valid.mean())
+        n_valid = int(valid.sum())
+        if n_valid < 50 or np.unique(y_arr[valid]).size < 2 or np.unique(vals[valid]).size < 2:
+            auc = float("nan")
+            direction = "constant_or_insufficient"
+        else:
+            raw_auc = float(roc_auc_score(y_arr[valid], vals[valid]))
+            if raw_auc < 0.5:
+                auc = 1.0 - raw_auc
+                direction = "higher -> lower risk (-)"
+            else:
+                auc = raw_auc
+                direction = "higher -> higher risk (+)"
+        if np.isfinite(auc) and auc > UNIVARIATE_LEAKAGE_THRESHOLD:
+            raise RuntimeError(
+                f"Bureau feature {col} has univariate ROC-AUC {auc:.4f} > {UNIVARIATE_LEAKAGE_THRESHOLD:.2f}; "
+                "stop and investigate leakage!"
+            )
+        records.append({
+            "feature": col,
+            "univariate_auc": round(auc, 6) if np.isfinite(auc) else None,
+            "coverage": round(coverage, 6),
+            "n_valid": n_valid,
+            "direction": direction,
+        })
+
+    records.sort(key=lambda r: float(r["univariate_auc"] or 0.0), reverse=True)
+    return records
+
+
 def log_to_mlflow(
     cv_results: dict[str, object],
     sanity: dict[str, object],
     mlruns_dir: Path = DEFAULT_MLRUNS_DIR,
+    *,
+    bureau: bool = False,
+    delta_metrics: dict[str, float] | None = None,
 ) -> None:
     """Log candidate C evaluations and selected baseline run to local ./mlruns."""
     mlruns_dir.mkdir(parents=True, exist_ok=True)
@@ -261,12 +316,14 @@ def log_to_mlflow(
     for cand in cv_results["all_candidates"]:  # type: ignore[union-attr]
         c_val = float(cand["C"])
         is_best = c_val == best_c
-        with mlflow.start_run(run_name=f"logreg_C_{c_val}"):
+        run_name = f"logreg_bureau_C_{c_val}" if bureau else f"logreg_C_{c_val}"
+        with mlflow.start_run(run_name=run_name):
             mlflow.log_params({
                 "model": "LogisticRegression",
                 "solver": "lbfgs",
                 "C": c_val,
                 "class_weight": "None",
+                "bureau": str(bureau).lower(),
                 "n_splits": N_SPLITS,
                 "seed": SEED,
                 "min_cat_frequency": MIN_CAT_FREQUENCY,
@@ -274,7 +331,7 @@ def log_to_mlflow(
                 "n_encoded_features": n_enc,
                 "selected": is_best,
             })
-            mlflow.log_metrics({
+            metrics_payload = {
                 "cv_roc_auc_mean": float(cand["cv_roc_auc_mean"]),
                 "cv_roc_auc_std": float(cand["cv_roc_auc_std"]),
                 "cv_pr_auc_mean": float(cand["cv_pr_auc_mean"]),
@@ -282,41 +339,90 @@ def log_to_mlflow(
                 "oof_roc_auc": float(cand["oof_roc_auc"]),
                 "oof_pr_auc": float(cand["oof_pr_auc"]),
                 "pr_auc_baseline": pr_baseline,
-            })
+            }
+            if delta_metrics:
+                metrics_payload.update(delta_metrics)
+            mlflow.log_metrics(metrics_payload)
+
+
+def _load_baseline_reference(meta_path: Path = DEFAULT_META_PATH) -> tuple[float, float]:
+    """Read Day 4 baseline ROC-AUC and PR-AUC reference from logreg_summary.json."""
+    if meta_path.exists():
+        with open(meta_path, encoding="utf-8") as f:
+            payload = json.load(f)
+        best = payload["best_metrics"]
+        return float(best["cv_roc_auc_mean"]), float(best["cv_pr_auc_mean"])
+    return 0.7454, 0.2246
 
 
 def run_baseline(
     train_path: Path = DEFAULT_TRAIN_PATH,
     folds_out: Path = DEFAULT_FOLDS_PATH,
-    oof_out: Path = DEFAULT_OOF_PATH,
-    meta_out: Path = DEFAULT_META_PATH,
+    oof_out: Path | None = None,
+    meta_out: Path | None = None,
     mlruns_dir: Path = DEFAULT_MLRUNS_DIR,
+    *,
+    use_bureau: bool = False,
+    bureau_path: Path = DEFAULT_BUREAU_OUT_PATH,
+    c_grid: tuple[float, ...] | None = None,
 ) -> dict[str, object]:
-    """End-to-end Day 4 runner on data/train.parquet only."""
+    """End-to-end runner on data/train.parquet with optional credit-bureau features."""
     t_start = time.perf_counter()
+
+    if oof_out is None:
+        oof_out = DEFAULT_OOF_BUREAU_PATH if use_bureau else DEFAULT_OOF_PATH
+    if meta_out is None:
+        meta_out = DEFAULT_BUREAU_META_PATH if use_bureau else DEFAULT_META_PATH
+    if c_grid is None:
+        c_grid = (BUREAU_C,) if use_bureau else C_GRID
 
     # Load only the locked training partition (data/test.parquet is never read)
     train_df = pd.read_parquet(train_path)
-    X, y = get_X_y(train_df)
-    del train_df
+    bureau_df = pd.read_parquet(bureau_path) if use_bureau else None
+
+    X, y = get_X_y(train_df, bureau_features=bureau_df)
+    del train_df, bureau_df
     gc.collect()
 
     X = downcast_floats(X)
     sanity = run_sanity_checks(X, y)
 
-    fold_ids = make_cv_folds(X, y, n_splits=N_SPLITS, seed=SEED)
-    folds_out.parent.mkdir(parents=True, exist_ok=True)
-    np.save(folds_out, fold_ids)
+    if use_bureau:
+        if not folds_out.exists():
+            raise FileNotFoundError(f"Expected saved Day 4 CV folds at {folds_out}")
+        fold_ids = np.load(folds_out)
+        if len(fold_ids) != len(y):
+            raise AssertionError(f"Fold array length {len(fold_ids)} != train rows {len(y)}")
+        bureau_aucs = compute_bureau_univariate_aucs(X, y)
+        bureau_coverage = float(X["BU_HAS_BUREAU"].mean()) if "BU_HAS_BUREAU" in X.columns else None
+    else:
+        fold_ids = make_cv_folds(X, y, n_splits=N_SPLITS, seed=SEED)
+        folds_out.parent.mkdir(parents=True, exist_ok=True)
+        np.save(folds_out, fold_ids)
+        bureau_aucs = []
+        bureau_coverage = None
 
-    cv_results = evaluate_cv(X, y, fold_ids, c_grid=C_GRID)
+    cv_results = evaluate_cv(X, y, fold_ids, c_grid=c_grid)
 
     oof_out.parent.mkdir(parents=True, exist_ok=True)
     np.save(oof_out, cv_results["oof_best"])
 
     elapsed_s = float(time.perf_counter() - t_start)
 
+    delta_metrics: dict[str, float] | None = None
+    if use_bureau:
+        base_roc, base_pr = _load_baseline_reference(DEFAULT_META_PATH)
+        best_s = cv_results["best_summary"]
+        delta_metrics = {
+            "baseline_roc_auc": base_roc,
+            "baseline_pr_auc": base_pr,
+            "delta_roc_auc": float(best_s["cv_roc_auc_mean"]) - base_roc,
+            "delta_pr_auc": float(best_s["cv_pr_auc_mean"]) - base_pr,
+        }
+
     summary_payload = {
-        "model": "LogisticRegression",
+        "model": "LogisticRegression + bureau" if use_bureau else "LogisticRegression",
+        "bureau": use_bureau,
         "solver": "lbfgs",
         "seed": SEED,
         "n_splits": N_SPLITS,
@@ -329,21 +435,26 @@ def run_baseline(
         "best_metrics": cv_results["best_summary"],
         "all_candidates": cv_results["all_candidates"],
         "ratio_stats": sanity["ratio_stats"],
+        "bureau_coverage": bureau_coverage,
+        "bureau_univariate_aucs": bureau_aucs,
+        "delta_vs_day4": delta_metrics,
         "runtime_seconds": round(elapsed_s, 2),
     }
     with open(meta_out, "w", encoding="utf-8") as f:
         json.dump(summary_payload, f, indent=2)
 
-    log_to_mlflow(cv_results, sanity, mlruns_dir=mlruns_dir)
+    log_to_mlflow(cv_results, sanity, mlruns_dir=mlruns_dir, bureau=use_bureau, delta_metrics=delta_metrics)
     return summary_payload
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run 5-fold CV Logistic Regression baseline on train.parquet.")
     parser.add_argument("--train-path", type=Path, default=DEFAULT_TRAIN_PATH)
+    parser.add_argument("--bureau", action="store_true", help="Include Day 5 credit-bureau features (C=0.1 only).")
+    parser.add_argument("--bureau-path", type=Path, default=DEFAULT_BUREAU_OUT_PATH)
     parser.add_argument("--folds-out", type=Path, default=DEFAULT_FOLDS_PATH)
-    parser.add_argument("--oof-out", type=Path, default=DEFAULT_OOF_PATH)
-    parser.add_argument("--meta-out", type=Path, default=DEFAULT_META_PATH)
+    parser.add_argument("--oof-out", type=Path, default=None)
+    parser.add_argument("--meta-out", type=Path, default=None)
     parser.add_argument("--mlruns-dir", type=Path, default=DEFAULT_MLRUNS_DIR)
     return parser.parse_args(argv)
 
@@ -356,26 +467,40 @@ def main(argv: list[str] | None = None) -> int:
         oof_out=args.oof_out,
         meta_out=args.meta_out,
         mlruns_dir=args.mlruns_dir,
+        use_bureau=args.bureau,
+        bureau_path=args.bureau_path,
     )
 
-    print("=== Day 4 Sanity & Leakage Checks ===")
+    tag = "Day 5 (+ Bureau)" if args.bureau else "Day 4"
+    print(f"=== {tag} Sanity & Leakage Checks ===")
     print(f"Train rows            : {summary['n_rows']:,}")
     print(f"Raw model features X  : {summary['n_raw_features']} (DROP_COLS & TARGET verified absent)")
     print(f"Encoded cols per fold : {summary['encoded_feature_counts_per_fold']}")
+    if summary.get("bureau_coverage") is not None:
+        print(f"Train bureau coverage : {summary['bureau_coverage']:.2%}")
     print("Ratio feature stats   :")
     for r_col, st in summary["ratio_stats"].items():  # type: ignore[union-attr]
         print(f"  {r_col:16s} -> missing={st['missing_count']:,}, inf={st['inf_count']}")
 
-    print("\n=== Regularization C Comparison (5-Fold CV) ===")
-    for cand in summary["all_candidates"]:  # type: ignore[union-attr]
-        print(
-            f"  C={cand['C']:<4} | ROC-AUC = {cand['cv_roc_auc_mean']:.4f} +/- {cand['cv_roc_auc_std']:.4f} "
-            f"| PR-AUC = {cand['cv_pr_auc_mean']:.4f} +/- {cand['cv_pr_auc_std']:.4f} "
-            f"| OOF ROC = {cand['oof_roc_auc']:.4f}"
-        )
+    if summary.get("bureau_univariate_aucs"):
+        print("\n=== Top 10 New BU_ Features by Univariate ROC-AUC (Non-Null Rows) ===")
+        for row in summary["bureau_univariate_aucs"][:10]:  # type: ignore[index]
+            print(
+                f"  {row['feature']:26s} | AUC={row['univariate_auc']:.4f} | "
+                f"cov={row['coverage']:.1%} | {row['direction']}"
+            )
+
+    if len(summary["all_candidates"]) > 1:  # type: ignore[arg-type]
+        print("\n=== Regularization C Comparison (5-Fold CV) ===")
+        for cand in summary["all_candidates"]:  # type: ignore[union-attr]
+            print(
+                f"  C={cand['C']:<4} | ROC-AUC = {cand['cv_roc_auc_mean']:.4f} +/- {cand['cv_roc_auc_std']:.4f} "
+                f"| PR-AUC = {cand['cv_pr_auc_mean']:.4f} +/- {cand['cv_pr_auc_std']:.4f} "
+                f"| OOF ROC = {cand['oof_roc_auc']:.4f}"
+            )
 
     best = summary["best_metrics"]
-    print(f"\n=== Chosen Model: LogisticRegression (C={summary['chosen_C']}, solver=lbfgs, n_jobs=1) ===")
+    print(f"\n=== Chosen Model: {summary['model']} (C={summary['chosen_C']}, solver=lbfgs, n_jobs=1) ===")
     print(f"PR-AUC random baseline (= default rate): {summary['pr_auc_baseline']:.4f}")
     for fm in best["fold_metrics"]:  # type: ignore[index]
         print(
@@ -385,7 +510,17 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Mean CV ROC-AUC : {best['cv_roc_auc_mean']:.4f} +/- {best['cv_roc_auc_std']:.4f}")
     print(f"Mean CV PR-AUC  : {best['cv_pr_auc_mean']:.4f} +/- {best['cv_pr_auc_std']:.4f}")
     print(f"Overall OOF     : ROC-AUC = {best['oof_roc_auc']:.4f} | PR-AUC = {best['oof_pr_auc']:.4f}")
-    print(f"Saved artifacts : {args.folds_out}, {args.oof_out}, {args.meta_out}, and MLflow ({args.mlruns_dir})")
+    if summary.get("delta_vs_day4"):
+        d = summary["delta_vs_day4"]
+        print(
+            f"Delta vs Day 4  : ROC-AUC {d['delta_roc_auc']:+.4f} "
+            f"({d['baseline_roc_auc']:.4f} -> {best['cv_roc_auc_mean']:.4f}) | "
+            f"PR-AUC {d['delta_pr_auc']:+.4f} "
+            f"({d['baseline_pr_auc']:.4f} -> {best['cv_pr_auc_mean']:.4f})"
+        )
+    oof_saved = args.oof_out or (DEFAULT_OOF_BUREAU_PATH if args.bureau else DEFAULT_OOF_PATH)
+    meta_saved = args.meta_out or (DEFAULT_BUREAU_META_PATH if args.bureau else DEFAULT_META_PATH)
+    print(f"Saved artifacts : {args.folds_out}, {oof_saved}, {meta_saved}, and MLflow ({args.mlruns_dir})")
     print(f"Total runtime   : {summary['runtime_seconds']:.1f}s")
     return 0
 
