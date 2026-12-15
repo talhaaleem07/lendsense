@@ -34,6 +34,7 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from src.features import (
     DEFAULT_BUREAU_OUT_PATH,
+    DEFAULT_FEATURES_TRAIN_PATH,
     DROP_COLS,
     RATIO_COLS,
     downcast_floats,
@@ -54,8 +55,10 @@ DEFAULT_TRAIN_PATH = PROJECT_ROOT / "data" / "train.parquet"
 DEFAULT_FOLDS_PATH = PROJECT_ROOT / "models" / "cv_folds.npy"
 DEFAULT_OOF_PATH = PROJECT_ROOT / "models" / "oof_logreg.npy"
 DEFAULT_OOF_BUREAU_PATH = PROJECT_ROOT / "models" / "oof_logreg_bureau.npy"
+DEFAULT_OOF_FULL_PATH = PROJECT_ROOT / "models" / "oof_logreg_full.npy"
 DEFAULT_META_PATH = PROJECT_ROOT / "models" / "logreg_summary.json"
 DEFAULT_BUREAU_META_PATH = PROJECT_ROOT / "models" / "logreg_bureau_summary.json"
+DEFAULT_FULL_META_PATH = PROJECT_ROOT / "models" / "logreg_full_summary.json"
 DEFAULT_MLRUNS_DIR = PROJECT_ROOT / "mlruns"
 
 
@@ -254,16 +257,17 @@ def evaluate_cv(
     }
 
 
-def compute_bureau_univariate_aucs(
+def compute_prefix_univariate_aucs(
     X: pd.DataFrame,
     y: pd.Series,
+    prefixes: tuple[str, ...],
 ) -> list[dict[str, object]]:
-    """Compute oriented univariate ROC-AUC (>= 0.5) and coverage for every BU_ feature."""
-    bu_cols = [col for col in X.columns if col.startswith("BU_")]
+    """Compute oriented univariate ROC-AUC (>= 0.5) and coverage for features matching prefixes."""
+    target_cols = [col for col in X.columns if col.startswith(prefixes)]
     y_arr = y.to_numpy(dtype=np.int64, copy=False)
     records: list[dict[str, object]] = []
 
-    for col in bu_cols:
+    for col in target_cols:
         vals = pd.to_numeric(X[col], errors="coerce").to_numpy(dtype=np.float64)
         valid = np.isfinite(vals)
         coverage = float(valid.mean())
@@ -281,7 +285,7 @@ def compute_bureau_univariate_aucs(
                 direction = "higher -> higher risk (+)"
         if np.isfinite(auc) and auc > UNIVARIATE_LEAKAGE_THRESHOLD:
             raise RuntimeError(
-                f"Bureau feature {col} has univariate ROC-AUC {auc:.4f} > {UNIVARIATE_LEAKAGE_THRESHOLD:.2f}; "
+                f"Feature {col} has univariate ROC-AUC {auc:.4f} > {UNIVARIATE_LEAKAGE_THRESHOLD:.2f}; "
                 "stop and investigate leakage!"
             )
         records.append({
@@ -296,12 +300,21 @@ def compute_bureau_univariate_aucs(
     return records
 
 
+def compute_bureau_univariate_aucs(
+    X: pd.DataFrame,
+    y: pd.Series,
+) -> list[dict[str, object]]:
+    """Compute oriented univariate ROC-AUC (>= 0.5) and coverage for every BU_ feature."""
+    return compute_prefix_univariate_aucs(X, y, prefixes=("BU_",))
+
+
 def log_to_mlflow(
     cv_results: dict[str, object],
     sanity: dict[str, object],
     mlruns_dir: Path = DEFAULT_MLRUNS_DIR,
     *,
     bureau: bool = False,
+    full_features: bool = False,
     delta_metrics: dict[str, float] | None = None,
 ) -> None:
     """Log candidate C evaluations and selected baseline run to local ./mlruns."""
@@ -312,18 +325,20 @@ def log_to_mlflow(
     best_c = float(cv_results["best_C"])
     n_enc = int(cv_results["n_encoded_features_mean"])
     pr_baseline = float(sanity["default_rate"])
+    feature_tag = "full" if full_features else ("bureau" if bureau else "base")
 
     for cand in cv_results["all_candidates"]:  # type: ignore[union-attr]
         c_val = float(cand["C"])
         is_best = c_val == best_c
-        run_name = f"logreg_bureau_C_{c_val}" if bureau else f"logreg_C_{c_val}"
+        run_name = f"logreg_{feature_tag}_C_{c_val}"
         with mlflow.start_run(run_name=run_name):
             mlflow.log_params({
                 "model": "LogisticRegression",
                 "solver": "lbfgs",
                 "C": c_val,
                 "class_weight": "None",
-                "bureau": str(bureau).lower(),
+                "features": feature_tag,
+                "bureau": str(bureau or full_features).lower(),
                 "n_splits": N_SPLITS,
                 "seed": SEED,
                 "min_cat_frequency": MIN_CAT_FREQUENCY,
@@ -346,12 +361,14 @@ def log_to_mlflow(
 
 
 def _load_baseline_reference(meta_path: Path = DEFAULT_META_PATH) -> tuple[float, float]:
-    """Read Day 4 baseline ROC-AUC and PR-AUC reference from logreg_summary.json."""
+    """Read prior benchmark ROC-AUC and PR-AUC reference from a summary JSON."""
     if meta_path.exists():
         with open(meta_path, encoding="utf-8") as f:
             payload = json.load(f)
         best = payload["best_metrics"]
         return float(best["cv_roc_auc_mean"]), float(best["cv_pr_auc_mean"])
+    if meta_path == DEFAULT_BUREAU_META_PATH:
+        return 0.7503, 0.2312
     return 0.7454, 0.2246
 
 
@@ -363,22 +380,31 @@ def run_baseline(
     mlruns_dir: Path = DEFAULT_MLRUNS_DIR,
     *,
     use_bureau: bool = False,
+    use_full: bool = False,
     bureau_path: Path = DEFAULT_BUREAU_OUT_PATH,
+    features_train_path: Path = DEFAULT_FEATURES_TRAIN_PATH,
     c_grid: tuple[float, ...] | None = None,
 ) -> dict[str, object]:
-    """End-to-end runner on data/train.parquet with optional credit-bureau features."""
+    """End-to-end runner on train parquet with base, bureau, or full Day 6 features."""
     t_start = time.perf_counter()
 
-    if oof_out is None:
-        oof_out = DEFAULT_OOF_BUREAU_PATH if use_bureau else DEFAULT_OOF_PATH
-    if meta_out is None:
-        meta_out = DEFAULT_BUREAU_META_PATH if use_bureau else DEFAULT_META_PATH
-    if c_grid is None:
-        c_grid = (BUREAU_C,) if use_bureau else C_GRID
+    if use_full and use_bureau:
+        raise ValueError("Specify at most one of use_bureau or use_full.")
 
-    # Load only the locked training partition (data/test.parquet is never read)
-    train_df = pd.read_parquet(train_path)
-    bureau_df = pd.read_parquet(bureau_path) if use_bureau else None
+    if oof_out is None:
+        oof_out = DEFAULT_OOF_FULL_PATH if use_full else (DEFAULT_OOF_BUREAU_PATH if use_bureau else DEFAULT_OOF_PATH)
+    if meta_out is None:
+        meta_out = DEFAULT_FULL_META_PATH if use_full else (DEFAULT_BUREAU_META_PATH if use_bureau else DEFAULT_META_PATH)
+    if c_grid is None:
+        c_grid = (BUREAU_C,) if (use_bureau or use_full) else C_GRID
+
+    # Load only the training feature matrix (data/test.parquet and features_test are never touched)
+    if use_full:
+        train_df = pd.read_parquet(features_train_path)
+        bureau_df = None
+    else:
+        train_df = pd.read_parquet(train_path)
+        bureau_df = pd.read_parquet(bureau_path) if use_bureau else None
 
     X, y = get_X_y(train_df, bureau_features=bureau_df)
     del train_df, bureau_df
@@ -387,20 +413,33 @@ def run_baseline(
     X = downcast_floats(X)
     sanity = run_sanity_checks(X, y)
 
-    if use_bureau:
+    if use_bureau or use_full:
         if not folds_out.exists():
             raise FileNotFoundError(f"Expected saved Day 4 CV folds at {folds_out}")
         fold_ids = np.load(folds_out)
         if len(fold_ids) != len(y):
             raise AssertionError(f"Fold array length {len(fold_ids)} != train rows {len(y)}")
-        bureau_aucs = compute_bureau_univariate_aucs(X, y)
-        bureau_coverage = float(X["BU_HAS_BUREAU"].mean()) if "BU_HAS_BUREAU" in X.columns else None
+        if use_full:
+            new_aucs = compute_prefix_univariate_aucs(
+                X, y, prefixes=("PA_", "INS_", "POS_", "CC_", "HAS_PA", "HAS_INS", "HAS_POS", "HAS_CC")
+            )
+            coverage_summary = {
+                c: float(X[c].mean())
+                for c in ("BU_HAS_BUREAU", "HAS_PA", "HAS_INS", "HAS_POS", "HAS_CC")
+                if c in X.columns
+            }
+            bureau_coverage = coverage_summary.get("BU_HAS_BUREAU")
+        else:
+            new_aucs = compute_bureau_univariate_aucs(X, y)
+            bureau_coverage = float(X["BU_HAS_BUREAU"].mean()) if "BU_HAS_BUREAU" in X.columns else None
+            coverage_summary = {"BU_HAS_BUREAU": bureau_coverage} if bureau_coverage is not None else {}
     else:
         fold_ids = make_cv_folds(X, y, n_splits=N_SPLITS, seed=SEED)
         folds_out.parent.mkdir(parents=True, exist_ok=True)
         np.save(folds_out, fold_ids)
-        bureau_aucs = []
+        new_aucs = []
         bureau_coverage = None
+        coverage_summary = {}
 
     cv_results = evaluate_cv(X, y, fold_ids, c_grid=c_grid)
 
@@ -410,7 +449,16 @@ def run_baseline(
     elapsed_s = float(time.perf_counter() - t_start)
 
     delta_metrics: dict[str, float] | None = None
-    if use_bureau:
+    if use_full:
+        base_roc, base_pr = _load_baseline_reference(DEFAULT_BUREAU_META_PATH)
+        best_s = cv_results["best_summary"]
+        delta_metrics = {
+            "prev_roc_auc": base_roc,
+            "prev_pr_auc": base_pr,
+            "delta_roc_auc": float(best_s["cv_roc_auc_mean"]) - base_roc,
+            "delta_pr_auc": float(best_s["cv_pr_auc_mean"]) - base_pr,
+        }
+    elif use_bureau:
         base_roc, base_pr = _load_baseline_reference(DEFAULT_META_PATH)
         best_s = cv_results["best_summary"]
         delta_metrics = {
@@ -420,9 +468,15 @@ def run_baseline(
             "delta_pr_auc": float(best_s["cv_pr_auc_mean"]) - base_pr,
         }
 
+    model_label = (
+        "LogisticRegression + all tables"
+        if use_full
+        else ("LogisticRegression + bureau" if use_bureau else "LogisticRegression")
+    )
     summary_payload = {
-        "model": "LogisticRegression + bureau" if use_bureau else "LogisticRegression",
+        "model": model_label,
         "bureau": use_bureau,
+        "full_features": use_full,
         "solver": "lbfgs",
         "seed": SEED,
         "n_splits": N_SPLITS,
@@ -436,22 +490,32 @@ def run_baseline(
         "all_candidates": cv_results["all_candidates"],
         "ratio_stats": sanity["ratio_stats"],
         "bureau_coverage": bureau_coverage,
-        "bureau_univariate_aucs": bureau_aucs,
-        "delta_vs_day4": delta_metrics,
+        "coverage_summary": coverage_summary,
+        "new_feature_univariate_aucs": new_aucs,
+        "delta_vs_prev": delta_metrics,
         "runtime_seconds": round(elapsed_s, 2),
     }
     with open(meta_out, "w", encoding="utf-8") as f:
         json.dump(summary_payload, f, indent=2)
 
-    log_to_mlflow(cv_results, sanity, mlruns_dir=mlruns_dir, bureau=use_bureau, delta_metrics=delta_metrics)
+    log_to_mlflow(
+        cv_results,
+        sanity,
+        mlruns_dir=mlruns_dir,
+        bureau=use_bureau,
+        full_features=use_full,
+        delta_metrics=delta_metrics,
+    )
     return summary_payload
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run 5-fold CV Logistic Regression baseline on train.parquet.")
+    parser = argparse.ArgumentParser(description="Run 5-fold CV Logistic Regression baseline on train parquet.")
     parser.add_argument("--train-path", type=Path, default=DEFAULT_TRAIN_PATH)
     parser.add_argument("--bureau", action="store_true", help="Include Day 5 credit-bureau features (C=0.1 only).")
+    parser.add_argument("--full", action="store_true", help="Run on full Day 6 data/features_train.parquet (C=0.1 only).")
     parser.add_argument("--bureau-path", type=Path, default=DEFAULT_BUREAU_OUT_PATH)
+    parser.add_argument("--features-train-path", type=Path, default=DEFAULT_FEATURES_TRAIN_PATH)
     parser.add_argument("--folds-out", type=Path, default=DEFAULT_FOLDS_PATH)
     parser.add_argument("--oof-out", type=Path, default=None)
     parser.add_argument("--meta-out", type=Path, default=None)
@@ -468,25 +532,31 @@ def main(argv: list[str] | None = None) -> int:
         meta_out=args.meta_out,
         mlruns_dir=args.mlruns_dir,
         use_bureau=args.bureau,
+        use_full=args.full,
         bureau_path=args.bureau_path,
+        features_train_path=args.features_train_path,
     )
 
-    tag = "Day 5 (+ Bureau)" if args.bureau else "Day 4"
+    tag = "Day 6 (Full Features)" if args.full else ("Day 5 (+ Bureau)" if args.bureau else "Day 4")
     print(f"=== {tag} Sanity & Leakage Checks ===")
     print(f"Train rows            : {summary['n_rows']:,}")
     print(f"Raw model features X  : {summary['n_raw_features']} (DROP_COLS & TARGET verified absent)")
     print(f"Encoded cols per fold : {summary['encoded_feature_counts_per_fold']}")
-    if summary.get("bureau_coverage") is not None:
-        print(f"Train bureau coverage : {summary['bureau_coverage']:.2%}")
+    if summary.get("coverage_summary"):
+        print("Train table coverage  :")
+        for key, val in summary["coverage_summary"].items():  # type: ignore[union-attr]
+            print(f"  {key:15s}: {val:.2%}")
     print("Ratio feature stats   :")
     for r_col, st in summary["ratio_stats"].items():  # type: ignore[union-attr]
         print(f"  {r_col:16s} -> missing={st['missing_count']:,}, inf={st['inf_count']}")
 
-    if summary.get("bureau_univariate_aucs"):
-        print("\n=== Top 10 New BU_ Features by Univariate ROC-AUC (Non-Null Rows) ===")
-        for row in summary["bureau_univariate_aucs"][:10]:  # type: ignore[index]
+    if summary.get("new_feature_univariate_aucs"):
+        top_n = 15 if args.full else 10
+        print(f"\n=== Top {top_n} New Features by Univariate ROC-AUC (Non-Null Rows) ===")
+        for row in summary["new_feature_univariate_aucs"][:top_n]:  # type: ignore[index]
+            auc_str = f"{row['univariate_auc']:.4f}" if row["univariate_auc"] is not None else "   NaN"
             print(
-                f"  {row['feature']:26s} | AUC={row['univariate_auc']:.4f} | "
+                f"  {row['feature']:26s} | AUC={auc_str} | "
                 f"cov={row['coverage']:.1%} | {row['direction']}"
             )
 
@@ -510,16 +580,23 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Mean CV ROC-AUC : {best['cv_roc_auc_mean']:.4f} +/- {best['cv_roc_auc_std']:.4f}")
     print(f"Mean CV PR-AUC  : {best['cv_pr_auc_mean']:.4f} +/- {best['cv_pr_auc_std']:.4f}")
     print(f"Overall OOF     : ROC-AUC = {best['oof_roc_auc']:.4f} | PR-AUC = {best['oof_pr_auc']:.4f}")
-    if summary.get("delta_vs_day4"):
-        d = summary["delta_vs_day4"]
+    if summary.get("delta_vs_prev"):
+        d = summary["delta_vs_prev"]
+        prev_label = "Day 5" if args.full else "Day 4"
+        prev_roc = d.get("prev_roc_auc", d.get("baseline_roc_auc"))
+        prev_pr = d.get("prev_pr_auc", d.get("baseline_pr_auc"))
         print(
-            f"Delta vs Day 4  : ROC-AUC {d['delta_roc_auc']:+.4f} "
-            f"({d['baseline_roc_auc']:.4f} -> {best['cv_roc_auc_mean']:.4f}) | "
+            f"Delta vs {prev_label}  : ROC-AUC {d['delta_roc_auc']:+.4f} "
+            f"({prev_roc:.4f} -> {best['cv_roc_auc_mean']:.4f}) | "
             f"PR-AUC {d['delta_pr_auc']:+.4f} "
-            f"({d['baseline_pr_auc']:.4f} -> {best['cv_pr_auc_mean']:.4f})"
+            f"({prev_pr:.4f} -> {best['cv_pr_auc_mean']:.4f})"
         )
-    oof_saved = args.oof_out or (DEFAULT_OOF_BUREAU_PATH if args.bureau else DEFAULT_OOF_PATH)
-    meta_saved = args.meta_out or (DEFAULT_BUREAU_META_PATH if args.bureau else DEFAULT_META_PATH)
+    oof_saved = args.oof_out or (
+        DEFAULT_OOF_FULL_PATH if args.full else (DEFAULT_OOF_BUREAU_PATH if args.bureau else DEFAULT_OOF_PATH)
+    )
+    meta_saved = args.meta_out or (
+        DEFAULT_FULL_META_PATH if args.full else (DEFAULT_BUREAU_META_PATH if args.bureau else DEFAULT_META_PATH)
+    )
     print(f"Saved artifacts : {args.folds_out}, {oof_saved}, {meta_saved}, and MLflow ({args.mlruns_dir})")
     print(f"Total runtime   : {summary['runtime_seconds']:.1f}s")
     return 0

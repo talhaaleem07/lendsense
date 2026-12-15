@@ -13,6 +13,11 @@ from src.features import (
     add_ratios,
     build_bureau_balance_agg,
     build_bureau_features,
+    build_cc_features,
+    build_feature_table,
+    build_installments_features,
+    build_pos_features,
+    build_previous_features,
     get_X_y,
 )
 
@@ -202,3 +207,166 @@ def test_add_bureau_features_preserves_order_handles_no_bureau_and_zero_div(tmp_
         assert forbidden not in X.columns
     assert "BU_HAS_BUREAU" in X.columns
     assert len(X) == len(y) == 3
+
+
+def test_chunked_equals_single_pass_for_all_day6_builders_and_guards(tmp_path):
+    # Previous application: applicant 200 spans chunk boundary; includes 365243 and 0 AMT_APPLICATION
+    pa_df = pd.DataFrame({
+        "SK_ID_CURR": [200, 200, 200, 201, 201],
+        "NAME_CONTRACT_TYPE": ["Cash loans", "Consumer loans", "XNA", "Cash loans", "Cash loans"],
+        "AMT_APPLICATION": [100_000.0, 50_000.0, 0.0, 80_000.0, 40_000.0],
+        "AMT_CREDIT": [90_000.0, 60_000.0, 10_000.0, 80_000.0, 0.0],
+        "NAME_CONTRACT_STATUS": ["Approved", "Refused", "Unused offer", "Canceled", "Approved"],
+        "DAYS_DECISION": [-100, -400, -500, -50, -200],
+        "CNT_PAYMENT": [12.0, 24.0, np.nan, 10.0, 18.0],
+        "DAYS_FIRST_DRAWING": [365243.0, -300.0, 365243.0, 365243.0, -180.0],
+        "DAYS_FIRST_DUE": [-70.0, 365243.0, 365243.0, 365243.0, -150.0],
+        "DAYS_LAST_DUE_1ST_VERSION": [290.0, 365243.0, 365243.0, 365243.0, 360.0],
+        "DAYS_LAST_DUE": [365243.0, 365243.0, 365243.0, 365243.0, -10.0],
+        "DAYS_TERMINATION": [365243.0, -200.0, 365243.0, 365243.0, -5.0],
+    })
+    pa_csv = tmp_path / "previous_application.csv"
+    pa_df.to_csv(pa_csv, index=False)
+
+    pa_full = build_previous_features(pa_csv, chunksize=100)
+    pa_chunk = build_previous_features(pa_csv, chunksize=2)
+    pd.testing.assert_frame_equal(pa_full, pa_chunk)
+
+    row_200 = pa_chunk.set_index("SK_ID_CURR").loc[200]
+    assert int(row_200["PA_N_APPS"]) == 3
+    assert int(row_200["PA_N_APPROVED"]) == 1
+    assert int(row_200["PA_N_REFUSED"]) == 1
+    assert int(row_200["PA_N_CANCELED"]) == 0
+    assert int(row_200["PA_N_UNUSED"]) == 1
+    assert int(row_200["PA_DISTINCT_CONTRACT_TYPES"]) == 3
+    assert np.isclose(row_200["PA_REFUSED_RATIO"], 1.0 / 3.0, rtol=1e-5)
+    assert np.isclose(row_200["PA_DAYS_FIRST_DUE_MEAN"], -70.0)
+    assert np.isclose(row_200["PA_DAYS_TERMINATION_MAX"], -200.0)
+    assert not np.isinf(row_200["PA_CREDIT_TO_APP_MEAN"])
+
+    # Installments: applicant 200 spans chunks; includes late, underpaid, early, 0-billed, and unpaid row
+    ins_df = pd.DataFrame({
+        "SK_ID_CURR": [200, 200, 200, 201, 201],
+        "DAYS_INSTALMENT": [-100.0, -50.0, -20.0, -400.0, -10.0],
+        "DAYS_ENTRY_PAYMENT": [-95.0, -60.0, np.nan, -400.0, -10.0],
+        "AMT_INSTALMENT": [1000.0, 1000.0, 500.0, 0.0, 200.0],
+        "AMT_PAYMENT": [800.0, 1000.0, np.nan, 100.0, 200.0],
+    })
+    ins_csv = tmp_path / "installments_payments.csv"
+    ins_df.to_csv(ins_csv, index=False)
+
+    ins_full = build_installments_features(ins_csv, chunksize=100)
+    ins_chunk = build_installments_features(ins_csv, chunksize=2)
+    pd.testing.assert_frame_equal(ins_full, ins_chunk)
+
+    ins_200 = ins_chunk.set_index("SK_ID_CURR").loc[200]
+    # 3 total records, 1 unpaid (counted separately), 2 paid: DPD = [5, 0], DBD = [0, 10]
+    assert int(ins_200["INS_N_RECORDS"]) == 3
+    assert int(ins_200["INS_N_UNPAID"]) == 1
+    assert np.isclose(ins_200["INS_DPD_MEAN"], 2.5)
+    assert np.isclose(ins_200["INS_DPD_MAX"], 5.0)
+    assert np.isclose(ins_200["INS_DBD_MEAN"], 5.0)
+    assert np.isclose(ins_200["INS_SHARE_LATE"], 0.5)
+    assert np.isclose(ins_200["INS_SHARE_UNDERPAID"], 0.5)
+    assert np.isclose(ins_200["INS_UNDERPAID_AMT_TOTAL"], 200.0)
+    ins_201 = ins_chunk.set_index("SK_ID_CURR").loc[201]
+    assert np.isclose(ins_201["INS_PAYMENT_RATIO_MEAN"], 1.0)  # 0-billed row guarded to NaN, not inf
+
+    # POS_CASH: applicant 200 & loan 900 span chunk boundaries
+    pos_df = pd.DataFrame({
+        "SK_ID_PREV": [900, 900, 901, 902, 902],
+        "SK_ID_CURR": [200, 200, 200, 201, 201],
+        "MONTHS_BALANCE": [-15, -5, -2, -10, -1],
+        "CNT_INSTALMENT_FUTURE": [6.0, 4.0, 2.0, 1.0, 0.0],
+        "NAME_CONTRACT_STATUS": ["Active", "Active", "Completed", "Active", "Completed"],
+        "SK_DPD": [0, 5, 0, 0, 2],
+        "SK_DPD_DEF": [0, 0, 0, 0, 2],
+    })
+    pos_csv = tmp_path / "POS_CASH_balance.csv"
+    pos_df.to_csv(pos_csv, index=False)
+
+    pos_full = build_pos_features(pos_csv, chunksize=100)
+    pos_chunk = build_pos_features(pos_csv, chunksize=2)
+    pd.testing.assert_frame_equal(pos_full, pos_chunk)
+
+    pos_200 = pos_chunk.set_index("SK_ID_CURR").loc[200]
+    assert int(pos_200["POS_N_RECORDS"]) == 3
+    assert int(pos_200["POS_N_LOANS"]) == 2
+    assert np.isclose(pos_200["POS_SHARE_ACTIVE"], 2.0 / 3.0, rtol=1e-5)
+    assert np.isclose(pos_200["POS_SHARE_DPD_12M"], 0.5)
+
+    # Credit card: applicant 200 spans chunks; includes 0 limit, 0 drawings, 0 min_reg
+    cc_df = pd.DataFrame({
+        "SK_ID_CURR": [200, 200, 201, 201],
+        "MONTHS_BALANCE": [-14, -3, -2, -1],
+        "AMT_BALANCE": [500.0, 1000.0, 100.0, 0.0],
+        "AMT_CREDIT_LIMIT_ACTUAL": [1000.0, 2000.0, 0.0, 1000.0],
+        "AMT_DRAWINGS_ATM_CURRENT": [100.0, 0.0, 50.0, 0.0],
+        "AMT_DRAWINGS_CURRENT": [200.0, 0.0, 100.0, 0.0],
+        "AMT_INST_MIN_REGULARITY": [100.0, 0.0, 50.0, 50.0],
+        "AMT_PAYMENT_TOTAL_CURRENT": [150.0, 200.0, 50.0, 100.0],
+        "CNT_DRAWINGS_ATM_CURRENT": [1.0, 0.0, 1.0, 0.0],
+        "SK_DPD": [0, 3, 0, 0],
+    })
+    cc_csv = tmp_path / "credit_card_balance.csv"
+    cc_df.to_csv(cc_csv, index=False)
+
+    cc_full = build_cc_features(cc_csv, chunksize=100)
+    cc_chunk = build_cc_features(cc_csv, chunksize=2)
+    pd.testing.assert_frame_equal(cc_full, cc_chunk)
+
+    cc_201 = cc_chunk.set_index("SK_ID_CURR").loc[201]
+    assert np.isclose(cc_201["CC_UTILIZATION_MEAN"], 0.0)
+    assert not np.isinf(cc_201["CC_UTILIZATION_MAX"])
+
+
+def test_build_feature_table_preserves_order_and_matches_train_test_schema(tmp_path):
+    # Minimal bureau fixture matching schema
+    bu_df = pd.DataFrame({
+        "SK_ID_CURR": [200],
+        "BU_BUREAU_LOANS": [2],
+        "BU_DEBT_TO_CREDIT": [0.4],
+    })
+    pa_df = pd.DataFrame({"SK_ID_CURR": [200], "PA_N_APPS": [3], "PA_REFUSED_RATIO": [0.33]})
+    ins_df = pd.DataFrame({"SK_ID_CURR": [200], "INS_N_RECORDS": [5], "INS_N_UNPAID": [0], "INS_N_RECORDS_365D": [2], "INS_DPD_MEAN": [1.2]})
+    pos_df = pd.DataFrame({"SK_ID_CURR": [200], "POS_N_RECORDS": [4], "POS_N_LOANS": [1], "POS_SK_DPD_MEAN": [0.0]})
+    cc_df = pd.DataFrame({"SK_ID_CURR": [200], "CC_N_RECORDS": [2], "CC_UTILIZATION_MEAN": [0.25]})
+
+    train_syn = _make_sample_df(4)
+    train_syn["SK_ID_CURR"] = [202, 200, 203, 204]
+    train_syn.index = pd.Index([10, 20, 30, 40])
+
+    test_syn = _make_sample_df(2)
+    test_syn["SK_ID_CURR"] = [205, 200]
+    test_syn.index = pd.Index([5, 6])
+
+    ft_train = build_feature_table(
+        train_syn,
+        bureau_features=bu_df,
+        previous_features=pa_df,
+        installments_features=ins_df,
+        pos_features=pos_df,
+        cc_features=cc_df,
+    )
+    ft_test = build_feature_table(
+        test_syn,
+        bureau_features=bu_df,
+        previous_features=pa_df,
+        installments_features=ins_df,
+        pos_features=pos_df,
+        cc_features=cc_df,
+    )
+
+    assert len(ft_train) == 4
+    assert ft_train.index.equals(train_syn.index)
+    assert ft_train["SK_ID_CURR"].tolist() == [202, 200, 203, 204]
+    assert list(ft_train.columns) == list(ft_test.columns)
+    assert ft_train.dtypes.to_dict() == ft_test.dtypes.to_dict()
+
+    for ind in ("BU_HAS_BUREAU", "HAS_PA", "HAS_INS", "HAS_POS", "HAS_CC"):
+        assert int(ft_train.loc[20, ind]) == 1
+        assert int(ft_train.loc[10, ind]) == 0
+
+    assert int(ft_train.loc[10, "PA_N_APPS"]) == 0
+    assert np.isnan(ft_train.loc[10, "PA_REFUSED_RATIO"])
+    assert np.isnan(ft_train.loc[10, "CC_UTILIZATION_MEAN"])
