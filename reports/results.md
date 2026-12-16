@@ -8,6 +8,7 @@ All models are evaluated using identical 5-fold stratified cross-validation (`mo
 | Logistic Regression + bureau | `0.7503 +/- 0.0031` | `0.2312 +/- 0.0079` (OOF: `0.2307`) | locked until Day 11 |
 | Logistic Regression + all tables | `0.7693 +/- 0.0034` | `0.2532 +/- 0.0071` (OOF: `0.2528`) | locked until Day 11 |
 | XGBoost | `0.7856 +/- 0.0040` | `0.2772 +/- 0.0083` (OOF: `0.2768`) | locked until Day 11 |
+| XGBoost (tuned) | `0.7861 +/- 0.0040` | `0.2775 +/- 0.0089` (OOF: `0.2771`) | locked until Day 11 |
 | PyTorch MLP | TBD | TBD | TBD |
 
 - **PR-AUC random baseline (= train default rate):** `0.0807` (`8.0728%`) — Logistic Regression lifts PR-AUC by `2.78x` (`0.2246` vs. `0.0807`), adding credit-bureau features reaches `2.86x` (`0.2312`), and adding all four Home Credit history tables reaches **`3.14x`** (`0.2532`).
@@ -43,3 +44,13 @@ All models are evaluated using identical 5-fold stratified cross-validation (`mo
   3. `CC_UTILIZATION_MEAN_12M`: **`1.60%`** avg gain share (`1.28%` total gain share)
   4. `EXT_SOURCE_1`: **`1.50%`** avg gain share (`4.99%` total gain share)
   5. `NAME_CONTRACT_TYPE`: **`1.37%`** avg gain share (`0.30%` total gain share)
+
+### Day 8 Findings (Resumable Optuna XGBoost Tuning & Honest Re-Fit)
+- **Study & Best Parameters (`models/optuna_day8.db`, `40` trials: `30` complete, `10` pruned, `0` failed; `TPESampler(seed=42)`, `MedianPruner(n_startup_trials=8)`):** Best **Trial #29** used `max_depth=5`, `min_child_weight=52.54`, `subsample=0.9099`, `colsample_bytree=0.3658`, `reg_lambda=0.1393` (top 3 parameter importances: `colsample_bytree` `39.5%`, `max_depth` `18.5%`, `subsample` `17.6%`).
+- **Fast-Protocol Gain (`lr=0.1`, outer validation folds `0–2` only):** **`+0.0016`** (`0.7825 -> 0.7841` vs. enqueued Day 7 baseline Trial #0).
+- **Final Re-Fit (`lr=0.02`, `n_estimators=3000`, `early_stopping_rounds=100`, `models/oof_xgb_tuned.npy`):** CV ROC-AUC **`0.7861 +/- 0.0040`**, CV PR-AUC **`0.2775 +/- 0.0089`** (OOF ROC-AUC `0.7861`, PR-AUC `0.2771`, `3.44x` over random `0.0807`; mean OOF prediction `0.0802` vs. default rate `0.0807`); `best_iteration = [1775, 1751, 1500, 1794, 1561]` (**mean `1676.2`**, median `1751.0`; zero folds `< 100` or capped at `3000`).
+- **Paired Deltas vs. Day 7 (`models/xgb_summary.json`):**
+  - **Folds `0–2` (optimistic — used for tuning):** ROC-AUC **`+0.0005`** (`0.7856 -> 0.7861`), PR-AUC **`+0.0007`** (`0.2792 -> 0.2798`).
+  - **Folds `3–4` (honest — untouched check folds):** ROC-AUC **`+0.0004`** (`0.7857 -> 0.7861`), PR-AUC **`-0.0004`** (`0.2743 -> 0.2739`).
+  - **All 5 folds overall:** ROC-AUC **`+0.0005`** (`0.7856 -> 0.7861`, positive on `5/5` folds: `[+0.0003, +0.0004, +0.0009, +0.0008, +0.0000]`), PR-AUC **`+0.0002`** (`0.2772 -> 0.2775`).
+- **Honest Conclusion:** Trust folds `3–4` (`+0.0004` ROC-AUC, `-0.0004` PR-AUC) over the fast-protocol gain (`+0.0016`). Tighter column subsampling (`0.366`) and higher `min_child_weight` (`52.5`) gave a real but small `+0.0004` ROC-AUC edge on unseen folds (at ~20% more trees and flat PR-AUC), while slow `lr=0.02` shrinkage already closed most of the `lr=0.1` gap seen on Day 7 defaults.

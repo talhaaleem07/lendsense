@@ -279,6 +279,92 @@ def _extract_booster_gain_vectors(
     return raw_gain, gain_share, raw_total, total_share
 
 
+def fit_predict_xgb_fold(
+    X: pd.DataFrame,
+    y_arr: np.ndarray,
+    fold_arr: np.ndarray,
+    fold_idx: int,
+    params: dict[str, object],
+    *,
+    inner_es_fraction: float = INNER_ES_FRACTION,
+    seed: int = SEED,
+    verbose_eval: bool = False,
+    extract_importance: bool = True,
+) -> dict[str, object]:
+    """Train and evaluate one outer CV fold using a clean inner 90/10 early-stopping split."""
+    t_fold_start = time.perf_counter()
+    outer_val_idx = np.flatnonzero(fold_arr == fold_idx)
+    outer_train_idx = np.flatnonzero(fold_arr != fold_idx)
+
+    inner_train_idx, inner_es_idx = make_inner_early_stopping_split(
+        outer_train_idx,
+        y_arr,
+        es_size=inner_es_fraction,
+        random_state=seed,
+    )
+
+    # Strict isolation check: outer validation rows never enter inner train or early stopping
+    if np.any(fold_arr[inner_train_idx] == fold_idx) or np.any(fold_arr[inner_es_idx] == fold_idx):
+        raise AssertionError(f"Fold {fold_idx}: outer validation indices leaked into inner split.")
+    if np.intersect1d(inner_train_idx, inner_es_idx).size > 0:
+        raise AssertionError(f"Fold {fold_idx}: inner train and inner eval indices overlap.")
+
+    X_tr = X.iloc[inner_train_idx]
+    y_tr = y_arr[inner_train_idx]
+    X_es = X.iloc[inner_es_idx]
+    y_es = y_arr[inner_es_idx]
+
+    clf = xgb.XGBClassifier(**params)
+    t_fit_start = time.perf_counter()
+    clf.fit(X_tr, y_tr, eval_set=[(X_es, y_es)], verbose=verbose_eval)
+    fit_seconds = float(time.perf_counter() - t_fit_start)
+
+    del X_tr, y_tr, X_es, y_es
+    gc.collect()
+
+    best_iter = getattr(clf, "best_iteration", None)
+    if best_iter is None:
+        best_iter = int(clf.get_booster().num_boosted_rounds() - 1)
+    else:
+        best_iter = int(best_iter)
+
+    X_val = X.iloc[outer_val_idx]
+    y_val = y_arr[outer_val_idx]
+    val_proba = clf.predict_proba(X_val)[:, 1].astype(np.float64)
+
+    fold_roc = float(roc_auc_score(y_val, val_proba))
+    fold_pr = float(average_precision_score(y_val, val_proba))
+
+    importance_vectors = None
+    if extract_importance:
+        importance_vectors = _extract_booster_gain_vectors(clf, list(X.columns), best_iter)
+
+    fold_seconds = float(time.perf_counter() - t_fold_start)
+    metrics: dict[str, object] = {
+        "fold": int(fold_idx),
+        "n_outer_train": int(len(outer_train_idx)),
+        "n_inner_train": int(len(inner_train_idx)),
+        "n_inner_es": int(len(inner_es_idx)),
+        "n_outer_val": int(len(outer_val_idx)),
+        "best_iteration": int(best_iter),
+        "n_trees_used": int(best_iter + 1),
+        "roc_auc": fold_roc,
+        "pr_auc": fold_pr,
+        "fit_seconds": round(fit_seconds, 2),
+        "fold_seconds": round(fold_seconds, 2),
+    }
+
+    del X_val, y_val, clf
+    gc.collect()
+
+    return {
+        "outer_val_idx": outer_val_idx,
+        "val_proba": val_proba,
+        "metrics": metrics,
+        "importance_vectors": importance_vectors,
+    }
+
+
 def evaluate_xgb_cv(
     X: pd.DataFrame,
     y: np.ndarray | pd.Series,
@@ -323,77 +409,37 @@ def evaluate_xgb_cv(
     fold_total_gain_shares = np.zeros((n_splits, n_features), dtype=np.float64)
 
     for fold_idx in range(n_splits):
-        t_fold_start = time.perf_counter()
-        outer_val_idx = np.flatnonzero(fold_arr == fold_idx)
-        outer_train_idx = np.flatnonzero(fold_arr != fold_idx)
-
-        inner_train_idx, inner_es_idx = make_inner_early_stopping_split(
-            outer_train_idx,
+        fold_res = fit_predict_xgb_fold(
+            X,
             y_arr,
-            es_size=inner_es_fraction,
-            random_state=seed,
+            fold_arr,
+            fold_idx,
+            params,
+            inner_es_fraction=inner_es_fraction,
+            seed=seed,
+            verbose_eval=verbose_eval,
+            extract_importance=True,
         )
-
-        # Strict isolation check: outer validation rows never enter inner train or early stopping
-        if np.any(fold_arr[inner_train_idx] == fold_idx) or np.any(fold_arr[inner_es_idx] == fold_idx):
-            raise AssertionError(f"Fold {fold_idx}: outer validation indices leaked into inner split.")
-        if np.intersect1d(inner_train_idx, inner_es_idx).size > 0:
-            raise AssertionError(f"Fold {fold_idx}: inner train and inner eval indices overlap.")
-
-        X_tr = X.iloc[inner_train_idx]
-        y_tr = y_arr[inner_train_idx]
-        X_es = X.iloc[inner_es_idx]
-        y_es = y_arr[inner_es_idx]
-
-        clf = xgb.XGBClassifier(**params)
-        t_fit_start = time.perf_counter()
-        clf.fit(X_tr, y_tr, eval_set=[(X_es, y_es)], verbose=verbose_eval)
-        fit_seconds = float(time.perf_counter() - t_fit_start)
-
-        del X_tr, y_tr, X_es, y_es
-        gc.collect()
-
-        best_iter = getattr(clf, "best_iteration", None)
-        if best_iter is None:
-            best_iter = int(clf.get_booster().num_boosted_rounds() - 1)
-        else:
-            best_iter = int(best_iter)
-
-        X_val = X.iloc[outer_val_idx]
-        y_val = y_arr[outer_val_idx]
-        val_proba = clf.predict_proba(X_val)[:, 1].astype(np.float64)
+        outer_val_idx = fold_res["outer_val_idx"]
+        val_proba = fold_res["val_proba"]
+        fm = fold_res["metrics"]  # type: ignore[assignment]
         oof_preds[outer_val_idx] = val_proba
 
-        fold_roc = float(roc_auc_score(y_val, val_proba))
-        fold_pr = float(average_precision_score(y_val, val_proba))
-
-        raw_g, g_share, raw_tg, tg_share = _extract_booster_gain_vectors(clf, feature_names, best_iter)
+        raw_g, g_share, raw_tg, tg_share = fold_res["importance_vectors"]  # type: ignore[misc]
         fold_raw_gains[fold_idx] = raw_g
         fold_gain_shares[fold_idx] = g_share
         fold_raw_total_gains[fold_idx] = raw_tg
         fold_total_gain_shares[fold_idx] = tg_share
 
-        fold_seconds = float(time.perf_counter() - t_fold_start)
-        fold_metrics.append({
-            "fold": int(fold_idx),
-            "n_outer_train": int(len(outer_train_idx)),
-            "n_inner_train": int(len(inner_train_idx)),
-            "n_inner_es": int(len(inner_es_idx)),
-            "n_outer_val": int(len(outer_val_idx)),
-            "best_iteration": int(best_iter),
-            "n_trees_used": int(best_iter + 1),
-            "roc_auc": fold_roc,
-            "pr_auc": fold_pr,
-            "fit_seconds": round(fit_seconds, 2),
-            "fold_seconds": round(fold_seconds, 2),
-        })
+        fold_metrics.append(fm)
+        best_iter = int(fm["best_iteration"])
         print(
-            f"[Fold {fold_idx}/{n_splits - 1}] ROC-AUC={fold_roc:.4f} | PR-AUC={fold_pr:.4f} | "
-            f"best_iter={best_iter} (trees={best_iter + 1}) | fit={fit_seconds:.1f}s | total={fold_seconds:.1f}s",
+            f"[Fold {fold_idx}/{n_splits - 1}] ROC-AUC={fm['roc_auc']:.4f} | PR-AUC={fm['pr_auc']:.4f} | "
+            f"best_iter={best_iter} (trees={best_iter + 1}) | fit={fm['fit_seconds']:.1f}s | total={fm['fold_seconds']:.1f}s",
             flush=True,
         )
 
-        del X_val, y_val, val_proba, clf
+        del fold_res, val_proba
         gc.collect()
 
     if not np.all(np.isfinite(oof_preds)):
