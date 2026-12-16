@@ -4,12 +4,12 @@ All models are evaluated using identical 5-fold stratified cross-validation (`mo
 
 | Model | CV ROC-AUC (mean +/- std) | PR-AUC | Test ROC-AUC |
 | --- | --- | --- | --- |
-| Logistic Regression | `0.7454 +/- 0.0036` | `0.2246 +/- 0.0073` (OOF: `0.2241`) | locked until Day 11 |
-| Logistic Regression + bureau | `0.7503 +/- 0.0031` | `0.2312 +/- 0.0079` (OOF: `0.2307`) | locked until Day 11 |
-| Logistic Regression + all tables | `0.7693 +/- 0.0034` | `0.2532 +/- 0.0071` (OOF: `0.2528`) | locked until Day 11 |
-| XGBoost | `0.7856 +/- 0.0040` | `0.2772 +/- 0.0083` (OOF: `0.2768`) | locked until Day 11 |
-| XGBoost (tuned) | `0.7861 +/- 0.0040` | `0.2775 +/- 0.0089` (OOF: `0.2771`) | locked until Day 11 |
-| PyTorch MLP | `0.7685 +/- 0.0046` | `0.2560 +/- 0.0095` (OOF: `0.2532`) | locked until Day 11 |
+| Logistic Regression | `0.7454 +/- 0.0036` | `0.2246 +/- 0.0073` (OOF: `0.2241`) | not evaluated (Day 4 baseline) |
+| Logistic Regression + bureau | `0.7503 +/- 0.0031` | `0.2312 +/- 0.0079` (OOF: `0.2307`) | not evaluated (Day 5 intermediate) |
+| Logistic Regression + all tables | `0.7693 +/- 0.0034` | `0.2532 +/- 0.0071` (OOF: `0.2528`) | `0.7731` (PR: `0.2631`) |
+| XGBoost | `0.7856 +/- 0.0040` | `0.2772 +/- 0.0083` (OOF: `0.2768`) | not evaluated (Day 7 baseline) |
+| XGBoost (tuned) | `0.7861 +/- 0.0040` | `0.2775 +/- 0.0089` (OOF: `0.2771`) | **`0.7897`** (`[0.7827, 0.7969]`; cal: `0.7895`; PR: `0.2945`) |
+| PyTorch MLP | `0.7685 +/- 0.0046` | `0.2560 +/- 0.0095` (OOF: `0.2532`) | `0.7698` (PR: `0.2678`) |
 
 - **PR-AUC random baseline (= train default rate):** `0.0807` (`8.0728%`) — Logistic Regression lifts PR-AUC by `2.78x` (`0.2246` vs. `0.0807`), adding credit-bureau features reaches `2.86x` (`0.2312`), and adding all four Home Credit history tables reaches **`3.14x`** (`0.2532`).
 - **Chosen Logistic Regression regularization `C`:** `0.1` (`solver="lbfgs"`, `class_weight=None`, `119` raw features -> `284–285` encoded columns per fold; selected strictly by highest mean 5-fold CV ROC-AUC over `C in {0.01, 0.1, 1.0}`).
@@ -114,3 +114,39 @@ All models are evaluated using identical 5-fold stratified cross-validation (`mo
   - `C_FN/C_FP = 3:1`: Cost drops from `0.2184` (no review) to `0.2014` (`CV 0.2014`, 10% cap) and saturates at `0.2006` (`CV 0.2012`) under 15% and 20% caps because the unconstrained review queue only fills `12.32%` (`[0.1673, 0.4832)`).
   - `C_FN/C_FP = 5:1`: Cost drops from `0.3211` (no review) to `0.2922` (`CV 0.2916`, 10% cap), `0.2818` (`CV 0.2833`, 15% cap), and `0.2745` (`CV 0.2747`, 20% cap).
   - `C_FN/C_FP = 10:1`: Cost drops from `0.4906` (no review) to `0.4511` (`CV 0.4521`, 10% cap), `0.4323` (`CV 0.4313`, 15% cap), and `0.4159` (`CV 0.4159`, 20% cap), capturing `~71.0%–71.1%` of all defaulters.
+
+### Day 11: Final Held-Out Test Evaluation & SHAP Explanations
+- **Strict Protocol & Lock Verification (`reports/test_protocol.md`, `models/frozen_hashes.json`, `models/.test_evaluated`):** Trained the official model (`XGBoost tuned`, `1,677` trees, `lr = 0.02`, no early stopping) and secondary models (`LogisticRegression + all tables`, `PyTorch MLP` fixed `6` epochs) on `100%` of `data/features_train.parquet` (`261,384 x 205`). Froze all 8 artifact SHA-256 digests beforehand, evaluated `data/features_test.parquet` (`46,127` rows, test default rate = **`0.080734`**, PR-AUC random baseline = `0.0807`) **exactly once** (`2026-12-16T21:00:46`), and verified all frozen hashes unchanged after evaluation.
+- **Official Test Metrics & `1,000`-Resample Stratified Bootstrap `95%` CIs (`reports/test_results.json`, `reports/40_test_roc_pr.png`, `reports/41_test_calibration.png`):**
+
+| Representation | ROC-AUC [95% CI] | PR-AUC [95% CI] | Lift vs Random | Brier [95% CI] | Log-Loss | ECE (EW / EF) | Max Dec Err | Mean Pred | Top-10% Cap (Lift) | Top-20% Cap (Lift) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Raw Final XGB** | **0.7897** `[0.7827, 0.7969]` | **0.2945** `[0.2815, 0.3083]` | `3.65x` | **0.065346** `[0.064720, 0.065957]` | **0.235407** | `0.00459` / `0.00304` | `0.70 pp` | `0.080579` | `38.59%` (`3.86x`) | `57.76%` (`2.89x`) |
+| **Frozen Isotonic** | **0.7895** `[0.7824, 0.7966]` | **0.2867** `[0.2742, 0.3002]` | `3.55x` | **0.065354** `[0.064762, 0.065940]` | **0.235479** | `0.00238` / `0.00373` | `1.07 pp` | `0.081055` | `38.52%` (`3.85x`) | `57.78%` (`2.89x`) |
+
+- **Held-Out Test Decile Calibration (Calibrated vs. Raw):**
+
+| Decile | n | Raw Pred | Actual (Raw Sort) | Raw Diff | Frozen Isotonic Pred | Actual (Iso Sort) | Iso Diff |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 4,613 | 0.98% | 0.89% | -0.09 pp | 0.91% | 0.85% | -0.06 pp |
+| 2 | 4,613 | 1.75% | 1.58% | -0.17 pp | 1.44% | 1.71% | +0.28 pp |
+| 3 | 4,612 | 2.46% | 2.17% | -0.29 pp | 2.33% | 2.08% | -0.25 pp |
+| 4 | 4,613 | 3.25% | 3.27% | +0.02 pp | 3.02% | 3.30% | +0.27 pp |
+| 5 | 4,613 | 4.21% | 4.01% | -0.20 pp | 4.03% | 4.12% | +0.09 pp |
+| 6 | 4,612 | 5.47% | 5.07% | -0.40 pp | 5.34% | 4.92% | -0.41 pp |
+| 7 | 4,613 | 7.22% | 7.46% | +0.23 pp | 7.60% | 7.39% | -0.21 pp |
+| 8 | 4,612 | 9.91% | 9.63% | -0.29 pp | 10.43% | 9.67% | -0.76 pp |
+| 9 | 4,613 | 14.86% | 15.50% | +0.64 pp | 15.89% | 15.56% | -0.33 pp |
+| 10 | 4,613 | 30.45% | 31.15% | +0.70 pp | 30.06% | 31.13% | +1.07 pp |
+
+- **Frozen 3-Zone Policy on Held-Out Test (`reports/42_test_zones.png`):**
+  - `approve` (`p_cal < 0.1320`): `37,430` (`81.15%`), actual default rate **`4.38%`** (`1,639` defaults, cost `8,195.0`).
+  - `review` (`0.1320 <= p_cal < 0.2902`): `6,904` (**`14.97%`**, naturally matching the `15%` cap), actual default rate **`19.68%`** (`1,359` defaults, cost `3,452.0`).
+  - `reject` (`p_cal >= 0.2902`): `1,793` (`3.89%`), actual default rate **`40.49%`** (`726` defaults, cost `1,067.0`).
+  - **Cost & Cutoffs:** Total cost `12,714.0`, **per-applicant cost `0.27563` (`95% CI [0.26973, 0.28167]`)**, beating `Approve everyone` (`0.40367`), `Reject everyone` (`0.91927`), and `Single theoretical cutoff p*=1/6` (`0.31459`, `-12.4%` savings); `review + reject` captures **`55.99%`** of test defaulters (`2,085 / 3,724`). At `p* = 1/6`: precision `0.2776`, recall `0.4603`, F1 `0.3463`, accuracy `0.8597`; at `t_high = 0.2902`: precision `0.4049`, recall `0.1950`, F1 `0.2632`, accuracy `0.9119` (**explicit warning:** trivial always-approve scores `0.9193` accuracy because of the `8.07%` default rate).
+- **CV-vs-Test Reading & Red-Flag Audit (`0` Red Flags Triggered):**
+  - Held-out raw test ROC-AUC **`0.7897`** is `+0.0036` (**`+0.91` CV stds**) above 5-fold CV (`0.7861 +/- 0.0040`), well inside `0.7861 +/- 0.01` (`[0.776, 0.796]`), `< 0.82` (no leakage), and `> 0.76` (strong generalization). It lies just above the Train OOF bootstrap CI (`[0.7829, 0.7890]`, `+0.0007` over upper bound) — consistent with training `xgb_final.json` on `100%` of train rows instead of `72%` (`80% * 90%`) in CV folds — while `0.7861` lies squarely inside the test 95% CI (`[0.7827, 0.7969]`).
+  - Secondary models kept strictly their pre-assigned rankings (`XGBoost 0.7897` > `LR + all tables 0.7731` > `PyTorch MLP 0.7698`). Equal-width calibration error halved (`0.00459 -> 0.00238`) with strict zone risk order (`4.38% < 19.68% < 40.49%`), while as anticipated on Day 10, applying the fold-OOF isotonic map to the full-train model left Decile 10 slightly conservative (`+1.07 pp`) and cost `-0.0078` PR-AUC via discrete plateaus.
+- **Native XGBoost SHAP Explanations (`src/explain.py`, Train Only, `models/shap_global.json`, `reports/43_shap_global_top20.png`, `reports/explain_demo.md`):**
+  - Across `20,000` seeded training rows, exact additivity held (`max |sum(phi) + bias - margin| = 1.70e-05 <= 1e-4`). Top 10 global drivers by mean `|phi|` in raw log-odds: (1) `EXT_SOURCE_2` (`0.3131`, `8.47%`), (2) `EXT_SOURCE_3` (`0.2660`, `7.19%`), (3) `EXT_SOURCE_1` (`0.1575`, `4.26%`), (4) `TERM` (`0.1207`, `3.26%`), (5) `AMT_GOODS_PRICE` (`0.1069`, `2.89%`), (6) `AMT_ANNUITY` (`0.1042`, `2.82%`), (7) `DAYS_EMPLOYED` (`0.1022`, `2.76%`), (8) `POS_CNT_INST_FUTURE_MEAN` (`0.0945`, `2.55%`), (9) `OCCUPATION_TYPE` (`0.0907`, `2.45%`), (10) `PA_CREDIT_TO_APP_MEAN` (`0.0882`, `2.39%`).
+  - Synthetic walkthrough (`reports/explain_demo.md`): median/mode typical profile scores `3.29%` calibrated (`approve`); adding high CC utilization/ATM cash drawings jumps risk to `10.48%` (`approve`, `#1 = CC_DRAWINGS_ATM_MEAN +0.6344`); adding late installments and weak external scores pushes risk to `33.53%` (`reject`, `#1 = EXT_SOURCE_2 +0.5243`).
