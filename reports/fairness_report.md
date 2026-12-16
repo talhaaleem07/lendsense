@@ -1,3 +1,5 @@
+LendSense is a historical portfolio prototype built on the public Home Credit dataset. It is not validated for real-world credit decisions and must not be used to approve, price or reject actual loans. Final decisions stay with a human.
+
 # LendSense — Day 12 Responsible-AI Fairness & Proxy Audit
 
 **Audit Timestamp:** `2026-12-17T01:42:49` | **Sample Size:** `n = 261,384` (100% Training Out-of-Fold Only) | **Held-Out Test Used:** `False`

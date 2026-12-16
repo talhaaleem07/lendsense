@@ -1,3 +1,5 @@
+LendSense is a historical portfolio prototype built on the public Home Credit dataset. It is not validated for real-world credit decisions and must not be used to approve, price or reject actual loans. Final decisions stay with a human.
+
 # LendSense — Model Benchmark Results
 
 All models are evaluated using identical 5-fold stratified cross-validation (`models/cv_folds.npy`, `SEED = 42`) on `data/train.parquet` (`n = 261,384`, `DROP_COLS` excluded for fairness).
