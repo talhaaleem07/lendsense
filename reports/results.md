@@ -64,3 +64,53 @@ All models are evaluated using identical 5-fold stratified cross-validation (`mo
 - **Epochs & Alternative Check:** Early stopping on the inner 10% split peaked fast (`best_epoch = [6, 6, 3, 7, 3]`, **mean `5.0`**, median `6.0`). A 2-fold exploratory variant on folds `0–1` (`256->128->64`, dropouts `0.4/0.4/0.3`, `lr=5e-4`, `weight_decay=1e-3`) nudged mean inner-ES AUC from `0.7738` to `0.7758` (`+0.0020`, outer folds `0–1` `0.7670 -> 0.7691`), confirming the main architecture remains the official Day 9 result and capacity reduction does not close the ~1.7 pp gap to XGBoost.
 - **Informational Fixed Blends (NOT Official Model):** `0.5 * XGB_tuned + 0.5 * MLP` scored OOF ROC-AUC **`0.7820`** / PR-AUC **`0.2740`**, and `0.7 * XGB_tuned + 0.3 * MLP` scored **`0.7851`** / **`0.2770`** — both slightly below `XGB_tuned` alone (`0.7861` / `0.2771`).
 - **Why Tree Models Win on Tabular Credit Data:** Home Credit features combine mixed-scale skewed ratios, sparse block coverage (`HAS_CC` at `28.3%`), non-monotone missingness signals, sharp contract-term regime shifts (`TERM`), and `50+` collinear pairs. Gradient-boosted trees partition axis-aligned thresholds and route `NaN` values natively per split, whereas an MLP fits smooth global linear-nonlinear combinations across `300+` standardized inputs and missingness flags, causing rapid overfitting within 3–7 epochs without matching tree split precision.
+
+### Day 10: Calibration and Policy (Isotonic Calibration + 3-Zone Underwriting)
+- **Honest Cross-Validated Calibration (5-Fold OOF of Tuned XGBoost, `n = 261,384`, train default rate `0.080728`):**
+
+| Method | Brier Score | Log-Loss | ECE (Equal-Width) | ECE (Equal-Freq) | Max Decile Error | ROC-AUC | PR-AUC | Mean Pred |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Raw XGB (`models/oof_xgb_tuned.npy`) | 0.066074 | 0.237604 | 0.002518 | 0.003404 | 1.081 pp | 0.786058 | 0.277076 | 0.080213 |
+| **Isotonic (CV, Selected)** | **0.066078** | **0.237845** | **0.000474** | **0.000834** | **0.149 pp** | 0.785383 | 0.274011 | 0.080735 |
+| Platt Scaling (CV, Logit) | 0.066081 | 0.237615 | 0.002541 | 0.003442 | 0.969 pp | 0.786020 | 0.276976 | 0.080729 |
+
+- **Calibrator Selection & Honest Assessment:** Selected **Isotonic Regression** (`models/calibrator_isotonic.joblib`, 90 unique probability steps on full OOF fit; verified finite, in `[0, 1]`, and monotone non-decreasing across a 1,001-point grid). Raw tuned XGBoost was already near-calibrated (`0.080213` vs. `0.080728`), so neither calibrator improved Brier score (`+0.000004` isotonic, `+0.000007` Platt) or log-loss (`+0.000241` / `+0.000011`). However, isotonic cut equal-width ECE by ~5.3x (`0.002518 -> 0.000474`), equal-frequency ECE by ~4.1x (`0.003404 -> 0.000834`), and max decile error by ~7.3x (`1.081 pp -> 0.149 pp`), repairing the S-curve under-prediction in deciles 8–9 where linear-in-logit Platt cannot bend. The trade-off is a minor ranking dip (`-0.000675` ROC-AUC, `-0.003065` PR-AUC) caused by discrete step ties.
+- **Known Limitation for Day 11:** The calibrator is fitted on 5-fold OOF predictions (`~80% * 90%` training rows per fold), whereas Day 11's final model will be trained on 100% of training rows (`~1,676` trees), so its raw score scale can shift slightly; the true check is the one-time Day 11 held-out test evaluation with this calibrator and thresholds frozen.
+
+- **Decile Calibration Table (Raw vs. Isotonic CV):**
+
+| Decile | n | Raw Pred | Actual (Raw Sort) | Raw Diff | Isotonic CV Pred | Actual (Iso Sort) | Iso Diff |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 26,139 | 0.96% | 0.92% | -0.05 pp | 0.89% | 1.03% | +0.14 pp |
+| 2 | 26,138 | 1.74% | 1.43% | -0.31 pp | 1.42% | 1.33% | -0.09 pp |
+| 3 | 26,138 | 2.45% | 2.29% | -0.16 pp | 2.32% | 2.31% | -0.01 pp |
+| 4 | 26,139 | 3.25% | 3.05% | -0.19 pp | 3.02% | 3.00% | -0.02 pp |
+| 5 | 26,138 | 4.22% | 4.05% | -0.17 pp | 4.01% | 4.12% | +0.12 pp |
+| 6 | 26,138 | 5.47% | 5.32% | -0.15 pp | 5.35% | 5.28% | -0.06 pp |
+| 7 | 26,139 | 7.22% | 7.57% | +0.35 pp | 7.60% | 7.65% | +0.05 pp |
+| 8 | 26,138 | 9.92% | 10.45% | +0.53 pp | 10.44% | 10.34% | -0.10 pp |
+| 9 | 26,138 | 14.78% | 15.86% | +1.08 pp | 15.79% | 15.89% | +0.10 pp |
+| 10 | 26,139 | 30.21% | 29.78% | -0.42 pp | 29.90% | 29.76% | -0.15 pp |
+
+- **Plain-Language Meaning of Calibrated Risk:** When the calibrated model assigns an applicant `20%` risk (`0.20`), it means that out of a representative group of `100` applicants scored at `20%`, roughly `20` will default and `80` will repay — verified empirically within `0.15 pp` per decile above. Unlike uncalibrated ranking scores, a true probability lets underwriting teams weigh expected default loss (`5 * p`) directly against rejection opportunity cost (`1 * (1 - p)`) and review expense (`0.5`).
+
+- **Cost-Based 3-Zone Policy & Thresholds (`models/policy_thresholds.json`):**
+  - **Documented Assumptions:** Default loss `C_FN = 5.0` units, false-reject opportunity loss `C_FP = 1.0` unit, manual review fee `C_REVIEW = 0.5` units, manual queue cap `15%`, and the **perfect-review idealization** (human underwriters resolve reviewed loans with 100% accuracy; realistic `< 100%` human accuracy would increase effective review cost and slightly narrow the review zone). Without a queue cap, reviewing beats approving once `5p >= 0.5` (`p >= 0.10`) and beats rejecting until `1 - p <= 0.5` (`p < 0.50`). Under the `15%` queue cap (`401`-quantile grid search), the optimal band compresses around the densest borderline segment to **`t_low = 0.131983`** (`low` < `0.1320`) and **`t_high = 0.290179`** (`medium` `[0.1320, 0.2902)`, `high` >= `0.2902`).
+
+| Zone | Threshold Rule | Applicants | Share | Actual Default Rate | Zone Cost |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Approve | `p < 0.1320` | 211,536 | 80.93% | 4.49% | 47,495.0 |
+| Manual Review | `0.1320 <= p < 0.2902` | 39,183 | 14.99% | 19.16% | 19,591.5 |
+| Reject | `p >= 0.2902` | 10,665 | 4.08% | 38.39% | 6,571.0 |
+| **Total (Final OOF)** | — | **261,384** | **100.00%** | **8.07%** | **73,657.5 (`0.281798`/app)** |
+
+- **Defaulter Capture & Confusion Matrix:** `review + reject` captures **`54.98%`** of all defaults (`11,602` of `21,101`). Treating human review as resolved without error yields effective `TN = 233,712` (`202,037` auto-approve + `31,675` review), `FP = 6,571`, `FN = 9,499`, `TP = 11,602` (`4,094` auto-reject + `7,508` review).
+- **Baselines & Honest Cross-Validated Cost:**
+  - Approve everyone: `0.403640` / applicant; Reject everyone: `0.919272` / applicant.
+  - Single theoretical cutoff (`p* = C_FP / (C_FP + C_FN) = 1/6 = 0.166667`, `13.17%` rejected): `0.320972` / applicant.
+  - Single empirical cutoff (`capacity = 0%`, `t = 0.167336`, `13.10%` rejected): `0.321118` / applicant (`CV = 0.322216`).
+  - **3-Zone Policy (5-Fold Honest CV):** Pooled out-of-fold cost **`0.283288`** / applicant (fold mean `0.283288 +/- 0.006458`, range `[0.276795, 0.290415]`), beating every baseline (`-12.1%` vs. CV no-review cutoff). Note that fold-to-fold isotonic plateau shifts caused held-out review shares on folds `0` (`16.49%`) and `2` (`15.77%`) to slightly exceed the `15%` training-fold target (mean across 5 folds: `14.66%`).
+- **Sensitivity Summary (`reports/policy_sensitivity.csv`, plots `reports/30_*.png`–`33_*.png`):**
+  - `C_FN/C_FP = 3:1`: Cost drops from `0.2184` (no review) to `0.2014` (`CV 0.2014`, 10% cap) and saturates at `0.2006` (`CV 0.2012`) under 15% and 20% caps because the unconstrained review queue only fills `12.32%` (`[0.1673, 0.4832)`).
+  - `C_FN/C_FP = 5:1`: Cost drops from `0.3211` (no review) to `0.2922` (`CV 0.2916`, 10% cap), `0.2818` (`CV 0.2833`, 15% cap), and `0.2745` (`CV 0.2747`, 20% cap).
+  - `C_FN/C_FP = 10:1`: Cost drops from `0.4906` (no review) to `0.4511` (`CV 0.4521`, 10% cap), `0.4323` (`CV 0.4313`, 15% cap), and `0.4159` (`CV 0.4159`, 20% cap), capturing `~71.0%–71.1%` of all defaulters.
