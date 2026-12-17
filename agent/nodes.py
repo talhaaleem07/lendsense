@@ -28,7 +28,13 @@ from agent.params import (
     load_policy_params,
 )
 from src.explain import ADDITIVITY_ATOL, explain_applicant
-from src.extract import ExtractionResult, SalarySlipExtraction, extract_slip
+from src.extract import (
+    ExtractionResult,
+    SalarySlipExtraction,
+    extract_pdf_text,
+    extract_slip,
+    validate_slip_path,
+)
 from src.features import add_ratios
 from src.final_model import DEFAULT_FINAL_META_PATH, DEFAULT_XGB_FINAL_PATH, verify_no_dropped_cols
 from src.llm import DEFAULT_CACHE_DIR, GeminiAuthError, GeminiClient, LLMClient
@@ -53,11 +59,97 @@ RECOMMENDATION_TO_HUMAN_ACTION: dict[str, str] = {
 }
 
 
+_IDENTITY_LINE_PATTERNS: dict[str, re.Pattern[str]] = {
+    "employee_name": re.compile(
+        r"^(?:Employee(?:\s+Name)?|Applicant(?:\s+Name)?|Full\s+Name)\s*:\s*(.+)$",
+        re.IGNORECASE,
+    ),
+    "employer_name": re.compile(
+        r"^(?:Employer(?:\s+Name)?|Organization|Company(?:\s+Name)?)\s*:\s*(.+)$",
+        re.IGNORECASE,
+    ),
+}
+
+
 def _norm_identity(text: Any) -> str:
     if text is None:
         return ""
     cleaned = re.sub(r"[^\w\s]", " ", str(text).casefold())
     return " ".join(cleaned.split())
+
+
+def _extract_labeled_identity_lines(raw_text: str | None, field_key: str) -> list[str]:
+    if not raw_text:
+        return []
+    pat = _IDENTITY_LINE_PATTERNS.get(field_key)
+    if pat is None:
+        return []
+    values: list[str] = []
+    for raw_line in raw_text.splitlines():
+        m = pat.match(raw_line.strip())
+        if m:
+            # Drop trailing sibling columns separated by '|' if present on the same line
+            val = m.group(1).split("|")[0].strip()
+            if val:
+                values.append(val)
+    return values
+
+
+def _check_identity_field(
+    *,
+    field_key: str,
+    slip_val: str | None,
+    form_val: str | None,
+    raw_slip_text: str | None,
+    threshold: float,
+    flag_name: str,
+    policy_rules: list[dict[str, Any]],
+    label: str,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Compare LLM-extracted identity AND raw colon-labeled PDF lines against form value."""
+    if not (slip_val and form_val):
+        return {"passed": None, "similarity": None}, None
+
+    norm_s = _norm_identity(slip_val)
+    norm_f = _norm_identity(form_val)
+    llm_sim = 1.0 if norm_s == norm_f else difflib.SequenceMatcher(None, norm_s, norm_f).ratio()
+
+    raw_candidates = _extract_labeled_identity_lines(raw_slip_text, field_key)
+    raw_sim: float | None = None
+    if raw_candidates:
+        raw_sims = [
+            1.0
+            if _norm_identity(cand) == norm_f
+            else difflib.SequenceMatcher(None, _norm_identity(cand), norm_f).ratio()
+            for cand in raw_candidates
+        ]
+        raw_sim = min(raw_sims)
+
+    eff_sim = llm_sim if raw_sim is None else min(llm_sim, raw_sim)
+    check_info: dict[str, Any] = {
+        "passed": eff_sim >= threshold,
+        "similarity": round(eff_sim, 4),
+    }
+    if raw_sim is not None:
+        check_info["llm_similarity"] = round(llm_sim, 4)
+        check_info["raw_line_similarity"] = round(raw_sim, 4)
+
+    if eff_sim < threshold:
+        mismatch_source = (
+            "raw slip labeled field"
+            if (raw_sim is not None and raw_sim < threshold <= llm_sim)
+            else "extracted slip field"
+        )
+        flag_entry = {
+            "flag": flag_name,
+            "severity": "mismatch",
+            "similarity": round(eff_sim, 4),
+            "rule_ids": find_rules_by_tags(policy_rules, {flag_name}),
+            "summary": f"Slip {label} ({mismatch_source}) does not match application {label} (similarity={eff_sim:.2f}).",
+        }
+        return check_info, flag_entry
+
+    return check_info, None
 
 
 def find_rules_by_tags(
@@ -248,6 +340,7 @@ def verify_extraction_against_form(
     application_date: str,
     params: PolicyParams,
     policy_rules: list[dict[str, Any]],
+    raw_slip_text: str | None = None,
 ) -> dict[str, Any]:
     """Deterministic verification of extracted slip fields, consistency, and eligibility."""
     flags: list[dict[str, Any]] = []
@@ -304,47 +397,35 @@ def verify_extraction_against_form(
     else:
         per_check["completeness"] = {"passed": True, "missing_fields": []}
 
-    # 3. Employee name match
-    slip_name = ext_fields.get("employee_name")
-    form_name = form.get("full_name")
-    if slip_name and form_name:
-        norm_s = _norm_identity(slip_name)
-        norm_f = _norm_identity(form_name)
-        sim = 1.0 if norm_s == norm_f else difflib.SequenceMatcher(None, norm_s, norm_f).ratio()
-        per_check["name_match"] = {"passed": sim >= params.name_similarity_threshold, "similarity": round(sim, 4)}
-        if sim < params.name_similarity_threshold:
-            flags.append(
-                {
-                    "flag": "name_mismatch",
-                    "severity": "mismatch",
-                    "similarity": round(sim, 4),
-                    "rule_ids": find_rules_by_tags(policy_rules, {"name_mismatch"}),
-                    "summary": f"Slip employee name does not match application name (similarity={sim:.2f}).",
-                }
-            )
-    else:
-        per_check["name_match"] = {"passed": None, "similarity": None}
+    # 3. Employee name match (cross-checked against raw labeled PDF lines to prevent silent LLM stripping)
+    name_check, name_flag = _check_identity_field(
+        field_key="employee_name",
+        slip_val=ext_fields.get("employee_name"),
+        form_val=form.get("full_name"),
+        raw_slip_text=raw_slip_text,
+        threshold=params.name_similarity_threshold,
+        flag_name="name_mismatch",
+        policy_rules=policy_rules,
+        label="employee name",
+    )
+    per_check["name_match"] = name_check
+    if name_flag is not None:
+        flags.append(name_flag)
 
-    # 4. Employer name match
-    slip_emp = ext_fields.get("employer_name")
-    form_emp = form.get("employer_name")
-    if slip_emp and form_emp:
-        norm_se = _norm_identity(slip_emp)
-        norm_fe = _norm_identity(form_emp)
-        sim = 1.0 if norm_se == norm_fe else difflib.SequenceMatcher(None, norm_se, norm_fe).ratio()
-        per_check["employer_match"] = {"passed": sim >= params.employer_similarity_threshold, "similarity": round(sim, 4)}
-        if sim < params.employer_similarity_threshold:
-            flags.append(
-                {
-                    "flag": "employer_mismatch",
-                    "severity": "mismatch",
-                    "similarity": round(sim, 4),
-                    "rule_ids": find_rules_by_tags(policy_rules, {"employer_mismatch"}),
-                    "summary": f"Slip employer differs from application employer (similarity={sim:.2f}).",
-                }
-            )
-    else:
-        per_check["employer_match"] = {"passed": None, "similarity": None}
+    # 4. Employer name match (cross-checked against raw labeled PDF lines)
+    emp_check, emp_flag = _check_identity_field(
+        field_key="employer_name",
+        slip_val=ext_fields.get("employer_name"),
+        form_val=form.get("employer_name"),
+        raw_slip_text=raw_slip_text,
+        threshold=params.employer_similarity_threshold,
+        flag_name="employer_mismatch",
+        policy_rules=policy_rules,
+        label="employer",
+    )
+    per_check["employer_match"] = emp_check
+    if emp_flag is not None:
+        flags.append(emp_flag)
 
     # 5. Freshness (Conservative R-4.2 interpretation)
     slip_month = ext_fields.get("salary_month")
@@ -627,7 +708,7 @@ def recommend(
     )
     has_incomplete_doc = any(
         k in flag_map for k in ("missing_field", "arithmetic_inconsistent", "stale_document")
-    ) or extraction.get("reason") in ("no_text", "invalid_output", "api_error")
+    ) or extraction.get("reason") in ("no_text", "invalid_output", "api_error", "extract_error")
     has_any_issue = bool(flags) or bool(failed_elig) or (not form_valid) or bool(state.get("errors"))
 
     if not form_valid:
@@ -775,6 +856,14 @@ def verify_node(state: dict[str, Any], deps: AgentRuntime) -> dict[str, Any]:
     t0 = time.monotonic()
     try:
         app_date = state.get("application_date") or DEFAULT_APPLICATION_DATE
+        raw_slip_text: str | None = None
+        slip_path = state.get("slip_path")
+        if slip_path and deps.preloaded_extractions is None:
+            try:
+                raw_slip_text = extract_pdf_text(validate_slip_path(slip_path))
+            except Exception:
+                raw_slip_text = None
+
         res = verify_extraction_against_form(
             form=state.get("form") or {},
             extraction_dict=state.get("extraction") or {},
@@ -782,6 +871,7 @@ def verify_node(state: dict[str, Any], deps: AgentRuntime) -> dict[str, Any]:
             application_date=app_date,
             params=deps.params,
             policy_rules=deps.policy_rules,
+            raw_slip_text=raw_slip_text,
         )
         return {
             "form_valid": res["form_valid"],

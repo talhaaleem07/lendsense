@@ -46,3 +46,5 @@ An AI-assisted loan underwriting prototype that verifies applicant documents, pr
 
 - **Day 17:** Built the human-in-the-loop LangGraph underwriting agent (`extract -> verify -> score -> explain -> policy -> memo -> human_approval`) with SQLite checkpointing, four-eyes review, append-only audit logs, deterministic `verify` evaluation (`60/60` dev, `40/40` eval), and `6` end-to-end smoke runs (`146 passed, 1 skipped`). See `reports/agent_design.md` and `reports/agent_smoke_runs.md`.
 
+- **Day 18:** Executed pre-registered 20-case adversarial & edge-case QA (`src/make_adversarial.py`, `agent/eval_agent.py`, `demo/agent_cases.json` frozen before runs): invariants `I1`–`I8` held `20/20` (`100%`) across both runs; `first_run` scored `19/20` exposing silent LLM stripping of injected suffixes on `CASE-15` (`Employee Name:`), fixed generally via raw labeled-line identity cross-checking in `agent/nodes.py` to achieve `20/20` `post_fix` (`2/6` regex scanner detection vs. `6/6` invariant safety; `reports/agent_test_results.md`, `reports/agent_test_log.md`, `reports/90_agent_test_summary.png`, `tests/test_adversarial.py`).
+

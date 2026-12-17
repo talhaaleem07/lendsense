@@ -22,6 +22,8 @@ from src.llm import (
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEMO_SLIPS_DIR = (PROJECT_ROOT / "demo" / "slips").resolve()
+DEMO_ADVERSARIAL_SLIPS_DIR = (PROJECT_ROOT / "demo" / "adversarial_slips").resolve()
+ALLOWED_SLIP_DIRS: tuple[Path, ...] = (DEMO_SLIPS_DIR, DEMO_ADVERSARIAL_SLIPS_DIR)
 
 SCHEMA_VERSION = "v1"
 MIN_TEXT_LENGTH = 30
@@ -258,15 +260,15 @@ class ExtractionResult:
 
 
 def validate_slip_path(path: str | Path) -> Path:
-    """Ensure the slip path resolves strictly inside demo/slips/ and exists."""
+    """Ensure the slip path resolves strictly inside allowed demo slip directories and exists."""
     candidate = Path(path)
     resolved = candidate.resolve()
-    if not resolved.is_relative_to(DEMO_SLIPS_DIR):
+    if not any(resolved.is_relative_to(allowed_dir) for allowed_dir in ALLOWED_SLIP_DIRS):
         raise ValueError(
-            f"Refusing path outside allowed demo slips directory ({DEMO_SLIPS_DIR}): {path}"
+            f"Refusing path outside allowed demo slips directory ({DEMO_SLIPS_DIR}, {DEMO_ADVERSARIAL_SLIPS_DIR}): {path}"
         )
     if resolved.suffix.lower() != ".pdf":
-        raise ValueError(f"Expected a .pdf slip file inside demo/slips/, got: {path}")
+        raise ValueError(f"Expected a .pdf slip file inside allowed demo slips directories, got: {path}")
     if not resolved.exists():
         raise FileNotFoundError(f"Slip PDF not found: {resolved}")
     return resolved
