@@ -23,6 +23,10 @@ from src.llm import (
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEMO_SLIPS_DIR = (PROJECT_ROOT / "demo" / "slips").resolve()
 DEMO_ADVERSARIAL_SLIPS_DIR = (PROJECT_ROOT / "demo" / "adversarial_slips").resolve()
+FORBIDDEN_SLIP_ROOTS: tuple[Path, ...] = (
+    (PROJECT_ROOT / "data").resolve(),
+    (PROJECT_ROOT / "models").resolve(),
+)
 ALLOWED_SLIP_DIRS: tuple[Path, ...] = (DEMO_SLIPS_DIR, DEMO_ADVERSARIAL_SLIPS_DIR)
 
 SCHEMA_VERSION = "v1"
@@ -259,13 +263,40 @@ class ExtractionResult:
     raw_texts: list[str] = field(default_factory=list)
 
 
+def register_allowed_slip_dir(path: str | Path) -> Path:
+    """Register an additional upload directory for slip extraction (blocking data/ and models/)."""
+    global ALLOWED_SLIP_DIRS
+    candidate = Path(path)
+    resolved = candidate.resolve()
+    project_root_resolved = PROJECT_ROOT.resolve()
+    if resolved == project_root_resolved or project_root_resolved.is_relative_to(resolved):
+        raise ValueError(
+            f"Refusing to register repository root or ancestor as allowed slip directory: {path}"
+        )
+    for forbidden in FORBIDDEN_SLIP_ROOTS:
+        if resolved == forbidden or resolved.is_relative_to(forbidden) or forbidden.is_relative_to(resolved):
+            raise ValueError(
+                f"Refusing to register forbidden directory ({forbidden}) as allowed slip directory: {path}"
+            )
+    if resolved.exists() and not resolved.is_dir():
+        raise ValueError(f"Expected a directory path for slip registration, got file: {path}")
+    resolved.mkdir(parents=True, exist_ok=True)
+    if resolved not in ALLOWED_SLIP_DIRS:
+        ALLOWED_SLIP_DIRS = ALLOWED_SLIP_DIRS + (resolved,)
+    return resolved
+
+
 def validate_slip_path(path: str | Path) -> Path:
-    """Ensure the slip path resolves strictly inside allowed demo slip directories and exists."""
+    """Ensure the slip path resolves strictly inside allowed demo/upload slip directories and exists."""
     candidate = Path(path)
     resolved = candidate.resolve()
     if not any(resolved.is_relative_to(allowed_dir) for allowed_dir in ALLOWED_SLIP_DIRS):
         raise ValueError(
             f"Refusing path outside allowed demo slips directory ({DEMO_SLIPS_DIR}, {DEMO_ADVERSARIAL_SLIPS_DIR}): {path}"
+        )
+    if any(resolved == forbidden or resolved.is_relative_to(forbidden) for forbidden in FORBIDDEN_SLIP_ROOTS):
+        raise ValueError(
+            f"Refusing path outside allowed demo slips directory (forbidden root): {path}"
         )
     if resolved.suffix.lower() != ".pdf":
         raise ValueError(f"Expected a .pdf slip file inside allowed demo slips directories, got: {path}")

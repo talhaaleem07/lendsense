@@ -41,3 +41,5 @@ torch==2.15.0
 jupyter==1.1.1
 nbformat==5.11.1
 pytest==9.2.0
+httpx==0.29.0
+psycopg-pool==3.3.4

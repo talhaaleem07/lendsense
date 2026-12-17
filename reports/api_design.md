@@ -1,0 +1,87 @@
+# LendSense Day 19: FastAPI Service Design (`api/`)
+
+> **PROTOTYPE WARNING — NO AUTHENTICATION / DO NOT DEPLOY:** This Day 19 service exposes the local underwriting prototype strictly on `127.0.0.1` without user login, RBAC, or rate limiting. Day 20 adds authentication, Postgres persistence/checkpointing, and rate limiting. All model scores and recommendations remain strictly advisory (`R-1.3`, `R-1.4`).
+
+## 1. Running Locally (Single-Worker Requirement)
+
+`CHECKPOINT_BACKEND` defaults to `sqlite` (`langgraph.checkpoint.sqlite.SqliteSaver` at `models/agent_checkpoints.sqlite`), which is safe **only inside a single worker process**. Always **run with `--workers 1`** (startup refuses to start if `WEB_CONCURRENCY > 1` or `UVICORN_WORKERS > 1` under `sqlite`, and `CHECKPOINT_BACKEND=postgres` raises `NotImplementedError` until Day 20):
+
+```powershell
+# Start the local FastAPI service (single worker, localhost only)
+.\.venv\Scripts\python.exe -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --workers 1
+
+# Export OpenAPI schema to reports/openapi.json (no external calls)
+.\.venv\Scripts\python.exe -m api.export_openapi
+
+# Run the live end-to-end smoke script (starts uvicorn on a free 127.0.0.1 port)
+.\.venv\Scripts\python.exe -m api.smoke
+```
+
+App factory usage for custom settings or test dependency injection:
+`api.main.create_app(settings=..., services=ServiceOverrides(...))` (module-level `api.main:app` calls `create_app()`).
+
+## 2. Endpoints & Error Contract
+
+Every error returns the canonical `ErrorResponse` (`{"error": {"code", "message", "details", "request_id"}}`) and echoes a sanitized `X-Request-ID` header without stack traces, filesystem paths, SQL, or secrets.
+
+| Method & Path | Request | Success Response | Error Codes |
+|---|---|---|---|
+| `GET /health` | None | `200` `HealthResponse` (`status: ok\|degraded`, `model_loaded`, `artifacts_verified`, `policy_version`, model labels; no secrets/paths) | `500`, `503` |
+| `POST /applications` | `ApplicationCreate` (`extra="forbid"`, whitelisted `model_inputs`, sanitized strings) | `201` `ApplicationDetail` (`APP-<8 hex>`, `status="received"`) | `422 validation_error`, `500` |
+| `GET /applications` | Query: `status?`, `limit` (`1..100`), `offset` (`>=0`) | `200` `ApplicationListResponse` (stable `created_at DESC, seq DESC` order) | `422 validation_error`, `500` |
+| `GET /applications/{id}` | Path `application_id` | `200` `ApplicationDetail` (latest doc, active score, latest decision) | `404 not_found`, `500` |
+| `POST /applications/{id}/documents` | Multipart `file` (`.pdf`) | `201` `DocumentMetadata` (versioned, SHA-256; invalidates prior score) | `404`, `409 invalid_state`, `413 payload_too_large`, `415 unsupported_media_type`, `422 demo_document_rejected` |
+| `POST /applications/{id}/score` | Query `force` (`false` default) | `200` `ScoreResult` (`X-Cache: hit\|miss`; exact unmodified model probabilities) | `404`, `409 conflict\|invalid_state`, `503 service_unavailable`, `504 timeout` |
+| `GET /applications/{id}/review` | Path `application_id` | `200` `ReviewPacket` (persisted score + pending interrupt payload + allowed actions) | `404`, `409 invalid_state` |
+| `POST /applications/{id}/decision` | `DecisionRequest` (`action`, `reason`, deprecated `officer_id`) | `200` `DecisionResult` (`audit_id` reference, updated status) | `404`, `409 invalid_state`, `422 decision_refused\|validation_error` |
+
+## 3. Application Status Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> received : POST /applications
+    received --> document_uploaded : POST /documents (v1)
+    document_uploaded --> document_uploaded : POST /documents (vN+1)
+    document_uploaded --> scoring : POST /score (atomic claim)
+    scoring --> document_uploaded : timeout / error release
+    scoring --> pending_review : graph reaches human_approval interrupt
+    pending_review --> scoring : POST /score?force=true
+    pending_review --> document_uploaded : POST /documents (invalidates score)
+    pending_review --> awaiting_second_review : POST /decision (requires_second_review=true)
+    pending_review --> decided : POST /decision (approve | decline)
+    pending_review --> documents_requested : POST /decision (request_documents)
+    pending_review --> escalated : POST /decision (escalate)
+    awaiting_second_review --> decided : POST /decision (2nd officer approve | decline)
+    awaiting_second_review --> documents_requested : POST /decision (2nd officer request_documents)
+    awaiting_second_review --> escalated : POST /decision (2nd officer escalate)
+    documents_requested --> document_uploaded : POST /documents (resubmission)
+    decided --> [*]
+    escalated --> [*]
+```
+
+Invalid transitions raise `409 invalid_state` containing `current_status`, `attempted_status`, and `allowed_next_states` in `error.details`.
+
+## 4. Startup Verification, Pooling & Runtime Isolation
+
+- **Import Closure (A1):** `api/` imports inference helpers strictly from `agent/inference.py` and `agent/*` (plus `src/extract.py`, `src/llm.py`, `src/policy_docs.py`, `src/policy_store.py`, `src/rag.py`). Heavy training/plotting modules (`torch`, `mlflow`, `optuna`, `matplotlib`, `pyarrow`, `jupyter`, `nbformat`) are never imported.
+- **Frozen Artifact Verification (`api/deps.py`):** Startup verifies SHA-256 digests of `xgb_final.json`, `final_model_meta.json`, `calibrator_isotonic.joblib`, `policy_thresholds.json`, `categories.json`, and all entries in `models/frozen_hashes.json` (read-only), then loads the XGBoost booster, calibrator, policy rules, TF-IDF index, and compiled LangGraph graph once. Missing or tampered artifacts abort startup unless `ALLOW_DEGRADED=1` (in which case `/health` reports `degraded` and `/score` returns `503 service_unavailable`).
+- **Neon Postgres Pooling (`api/db.py`, A2):** When `DATABASE_URL` is present and no test store is injected, lifespan opens a `psycopg_pool.ConnectionPool(min_size=1, max_size=4, max_idle=180.0, max_lifetime=1800.0)` with `configure=register_vector`, closes it on shutdown, and injects `PooledPolicyStore(PostgresPolicyStore)` overriding only `_connect()` plus one automatic retry on closed-connection errors without logging credentials.
+
+## 5. Demo-Mode Upload Rules & Path Guard (`DEMO_MODE=true`)
+
+1. Stream-bounded read rejects payloads `> MAX_UPLOAD_BYTES` (`2 MB`) with `413 payload_too_large`; empty bodies return `422 demo_document_rejected`.
+2. Non-PDF `Content-Type`, missing `%PDF-` magic bytes, or corrupt PDFs return `415 unsupported_media_type`.
+3. `pypdf` verifies `1 <= page_count <= 3` and exact presence of `"SYNTHETIC DOCUMENT - DEMO ONLY"` in extracted text (`422 demo_document_rejected`), preventing non-synthetic files from reaching any LLM.
+4. Files are stored under `<UPLOAD_DIR>/<uuid4>.pdf` (default `api_uploads/`, git-ignored); client filenames are sanitized and stored only as metadata.
+5. At startup, `src.extract.register_allowed_slip_dir(settings.upload_dir)` registers `UPLOAD_DIR` **only** when `DEMO_MODE=true`, while `data/`, `models/`, repo-root ancestors, traversal, and symlink escapes remain blocked.
+
+## 6. Concurrency, Timeout & Degraded Execution
+
+- `POST /applications/{id}/score` atomically claims `status -> 'scoring'` (`409 conflict` on concurrent races), runs the graph inside `asyncio.Semaphore(MAX_CONCURRENT_SCORING)` (default `2`) via `asyncio.to_thread` bounded by `SCORE_TIMEOUT_SECONDS` (default `120 s`), and releases the claim on timeout (`504 timeout`) or unexpected failure.
+- Identical `(document_sha256, policy_version, model_hash)` in `pending_review` returns the persisted result with `X-Cache: hit` unless `force=true`.
+- LLM failures inside `extract`, `policy`, or `memo` degrade inside the LangGraph agent (`needs_review` / TF-IDF / template memo fallback) and record sanitized diagnostics in `ScoreResult.errors`. The API never alters model probabilities and passes the 4 documented `v1.1` policy behaviors through unchanged.
+
+## 7. Deliberately Deferred to Day 20 & Known Limitations
+
+- **Deferred to Day 20:** User authentication / JWT (`authenticated_officer` dependency hook already wired in `api/deps.py`; `DecisionRequest.officer_id` marked `deprecated=True`), `429` rate limiting (`RateLimitError` reserved), `PostgresRepository` (implementing `Repository` Protocol) + `PostgresSaver` (`CHECKPOINT_BACKEND=postgres`), and Docker packaging.
+- **Known Limitations:** Single-process SQLite storage (`models/api.sqlite`, `models/agent_checkpoints.sqlite`), ephemeral local disk uploads (`api_uploads/`), no auth/rate-limiting (must not be deployed publicly), free-tier Gemini RPM/daily quotas, and synthetic demo documents only.

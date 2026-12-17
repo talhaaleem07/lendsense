@@ -1,0 +1,401 @@
+"""Strict Pydantic v2 request/response schemas for the LendSense Day 19 API."""
+
+from __future__ import annotations
+
+import math
+import re
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+ApplicationStatus = Literal[
+    "received",
+    "document_uploaded",
+    "scoring",
+    "pending_review",
+    "awaiting_second_review",
+    "decided",
+    "documents_requested",
+    "escalated",
+]
+
+HumanAction = Literal["approve", "decline", "request_documents", "escalate"]
+
+_HARD_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+_SOFT_WHITESPACE_CONTROL_RE = re.compile(r"[\t\r\n]+")
+_OFFICER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+
+# Exact whitelist taken from demo/applications.json model_inputs keys with sane bounds:
+# key -> (min_val, max_val, integer_only)
+MODEL_INPUT_BOUNDS: dict[str, tuple[float, float, bool]] = {
+    "ext_source_1": (0.0, 1.0, False),
+    "ext_source_2": (0.0, 1.0, False),
+    "ext_source_3": (0.0, 1.0, False),
+    "credit_utilization": (0.0, 5.0, False),
+    "late_payment_share": (0.0, 1.0, False),
+    "debt_to_income_ratio": (0.0, 20.0, False),
+    "previous_refusals": (0.0, 100.0, True),
+    "bureau_loans_count": (0.0, 200.0, True),
+    "active_credit_lines": (0.0, 200.0, True),
+    "savings_buffer_months": (0.0, 1200.0, False),
+}
+
+
+def sanitize_string(
+    value: Any,
+    *,
+    field_name: str,
+    min_length: int = 1,
+    max_length: int = 120,
+) -> str:
+    """Strip control characters, collapse whitespace, and enforce length bounds."""
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string.")
+    cleaned = _HARD_CONTROL_RE.sub("", value)
+    cleaned = _SOFT_WHITESPACE_CONTROL_RE.sub(" ", cleaned)
+    cleaned = " ".join(cleaned.strip().split())
+    if len(cleaned) < min_length:
+        raise ValueError(f"{field_name} must have at least {min_length} character(s).")
+    if len(cleaned) > max_length:
+        raise ValueError(f"{field_name} must not exceed {max_length} characters.")
+    return cleaned
+
+
+def _require_strict_int(
+    value: Any,
+    *,
+    field_name: str,
+    min_val: int,
+    max_val: int,
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{field_name} must be a whole integer.")
+    if value < min_val or value > max_val:
+        raise ValueError(f"{field_name} must be between {min_val} and {max_val}.")
+    return value
+
+
+def _require_finite_float(
+    value: Any,
+    *,
+    field_name: str,
+    min_val: float,
+    max_val: float,
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be a finite number.")
+    num = float(value)
+    if not math.isfinite(num):
+        raise ValueError(f"{field_name} must be finite.")
+    if num < min_val or num > max_val:
+        raise ValueError(f"{field_name} must be between {min_val} and {max_val}.")
+    return num
+
+
+class StrictSchema(BaseModel):
+    """Base schema rejecting any unknown fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ApplicationCreate(StrictSchema):
+    """Request body for creating a loan application (schema sanity only)."""
+
+    full_name: str
+    employer_name: str
+    designation: str | None = None
+    employment_years: float
+    declared_monthly_income: int
+    requested_loan_amount: int
+    loan_term_months: int
+    model_inputs: dict[str, int | float] = Field(default_factory=dict)
+    client_reference: str | None = None
+
+    @field_validator("full_name", "employer_name", mode="before")
+    @classmethod
+    def _validate_required_text(cls, v: Any, info: Any) -> str:
+        return sanitize_string(v, field_name=info.field_name, min_length=1, max_length=120)
+
+    @field_validator("designation", mode="before")
+    @classmethod
+    def _validate_designation(cls, v: Any) -> str | None:
+        if v is None:
+            return None
+        return sanitize_string(v, field_name="designation", min_length=1, max_length=120)
+
+    @field_validator("client_reference", mode="before")
+    @classmethod
+    def _validate_client_ref(cls, v: Any) -> str | None:
+        if v is None:
+            return None
+        return sanitize_string(v, field_name="client_reference", min_length=1, max_length=64)
+
+    @field_validator("employment_years", mode="before")
+    @classmethod
+    def _validate_emp_years(cls, v: Any) -> float:
+        return _require_finite_float(v, field_name="employment_years", min_val=0.0, max_val=60.0)
+
+    @field_validator("declared_monthly_income", "requested_loan_amount", mode="before")
+    @classmethod
+    def _validate_pkr_amounts(cls, v: Any, info: Any) -> int:
+        return _require_strict_int(
+            v, field_name=info.field_name, min_val=1, max_val=1_000_000_000
+        )
+
+    @field_validator("loan_term_months", mode="before")
+    @classmethod
+    def _validate_loan_term(cls, v: Any) -> int:
+        return _require_strict_int(v, field_name="loan_term_months", min_val=1, max_val=600)
+
+    @field_validator("model_inputs", mode="before")
+    @classmethod
+    def _validate_model_inputs(cls, v: Any) -> dict[str, int | float]:
+        if v is None:
+            return {}
+        if not isinstance(v, dict):
+            raise ValueError("model_inputs must be an object mapping feature names to numbers.")
+        validated: dict[str, int | float] = {}
+        for raw_key, raw_val in v.items():
+            if not isinstance(raw_key, str):
+                raise ValueError("model_inputs keys must be strings.")
+            key = sanitize_string(raw_key, field_name="model_inputs key", min_length=1, max_length=64)
+            if key not in MODEL_INPUT_BOUNDS:
+                raise ValueError(f"Unknown model_inputs key: {key!r}.")
+            min_v, max_v, int_only = MODEL_INPUT_BOUNDS[key]
+            if int_only:
+                if isinstance(raw_val, bool) or not isinstance(raw_val, int):
+                    raise ValueError(f"model_inputs.{key} must be an integer.")
+                if raw_val < int(min_v) or raw_val > int(max_v):
+                    raise ValueError(f"model_inputs.{key} must be between {int(min_v)} and {int(max_v)}.")
+                validated[key] = raw_val
+            else:
+                validated[key] = _require_finite_float(
+                    raw_val, field_name=f"model_inputs.{key}", min_val=min_v, max_val=max_v
+                )
+        return validated
+
+
+class DocumentMetadata(StrictSchema):
+    """Metadata for an uploaded salary-slip PDF (never exposes filesystem paths)."""
+
+    document_id: str
+    application_id: str
+    version: int
+    original_filename: str
+    content_type: str
+    size_bytes: int
+    sha256: str
+    page_count: int
+    demo_marker_verified: bool
+    uploaded_at: str
+
+
+class FlagSummary(StrictSchema):
+    """Deterministic verification flag with attributed policy rule IDs."""
+
+    flag: str
+    severity: str
+    rule_ids: list[str]
+    summary: str
+
+
+class RiskFactor(StrictSchema):
+    """Single top-5 TreeSHAP log-odds association (never a causal claim)."""
+
+    feature: str
+    friendly_name: str
+    value: Any = None
+    contribution: float
+    abs_contribution: float
+    direction: str
+
+
+class SupportingRule(StrictSchema):
+    """Advisory policy rule snippet retrieved via hybrid RAG."""
+
+    rule_id: str
+    title: str
+    score: float
+    snippet: str
+
+
+class ScoreResult(StrictSchema):
+    """Persisted scoring, verification, policy recommendation, and memo output."""
+
+    application_id: str
+    document_version: int
+    document_sha256: str
+    flags: list[FlagSummary]
+    verified_net_salary: int | None
+    raw_probability: float | None = None
+    calibrated_probability: float | None
+    calibrated_risk_display: str
+    zone: str
+    top_factors: list[RiskFactor]
+    top_factors_note: str
+    recommendation: str
+    applicable_rule_ids: list[str]
+    supporting_rules: list[SupportingRule]
+    memo_text: str
+    memo_source: str
+    requires_second_review: bool
+    pending_stage: str | None = None
+    model_version: str
+    calibrator_version: str
+    policy_version: str
+    model_hash: str
+    scored_at: str
+    errors: list[str]
+
+
+class FirstReviewSummary(StrictSchema):
+    """Summary of first officer decision shown during four-eyes second review."""
+
+    officer_id: str
+    action: HumanAction
+    reason: str
+    decided_at: str | None = None
+
+
+class ReviewPacket(StrictSchema):
+    """Officer review packet combining persisted ScoreResult and pending interrupt state."""
+
+    application_id: str
+    status: ApplicationStatus
+    flags: list[FlagSummary]
+    declared_monthly_income: int
+    verified_net_salary: int | None
+    raw_probability: float | None = None
+    calibrated_probability: float | None
+    calibrated_risk_display: str
+    zone: str
+    top_factors: list[RiskFactor]
+    top_factors_note: str
+    recommendation: str
+    applicable_rule_ids: list[str]
+    supporting_rules: list[SupportingRule]
+    memo_text: str
+    memo_source: str
+    requires_second_review: bool
+    pending_stage: str | None
+    allowed_actions: list[HumanAction]
+    first_review: FirstReviewSummary | None = None
+    validation_error: str | None = None
+    advisory_notice: str
+
+
+class DecisionRequest(StrictSchema):
+    """Human loan-officer decision submission."""
+
+    action: HumanAction
+    reason: str = ""
+    officer_id: str | None = Field(
+        default=None,
+        max_length=32,
+        json_schema_extra={"deprecated": True},
+        description=(
+            "Deprecated in Day 20: officer identity will come from the authenticated JWT "
+            "via authenticated_officer; required in Day 19 local prototype."
+        ),
+    )
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _validate_reason(cls, v: Any) -> str:
+        if v is None:
+            return ""
+        return sanitize_string(v, field_name="reason", min_length=0, max_length=1000)
+
+    @field_validator("officer_id", mode="before")
+    @classmethod
+    def _validate_officer_id(cls, v: Any) -> str | None:
+        if v is None:
+            return None
+        cleaned = sanitize_string(v, field_name="officer_id", min_length=1, max_length=32)
+        if not _OFFICER_ID_RE.fullmatch(cleaned):
+            raise ValueError(
+                "officer_id may contain only letters, digits, '.', '_', and '-' (1-32 chars)."
+            )
+        return cleaned
+
+
+class DecisionResult(StrictSchema):
+    """Persisted human decision outcome and non-path audit reference."""
+
+    application_id: str
+    status: ApplicationStatus
+    action: HumanAction
+    reason: str
+    officer_id: str
+    requires_second_review: bool
+    pending_stage: str | None = None
+    final_action: HumanAction | None = None
+    first_review: FirstReviewSummary | None = None
+    second_review: FirstReviewSummary | None = None
+    audit_id: str | None = None
+    decided_at: str
+
+
+class ApplicationSummary(StrictSchema):
+    """Summary view of an application for list responses."""
+
+    application_id: str
+    status: ApplicationStatus
+    full_name: str
+    employer_name: str
+    designation: str | None = None
+    employment_years: float
+    declared_monthly_income: int
+    requested_loan_amount: int
+    loan_term_months: int
+    client_reference: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class ApplicationDetail(ApplicationSummary):
+    """Full application view including latest document, active score, and latest decision."""
+
+    model_inputs: dict[str, int | float]
+    latest_document: DocumentMetadata | None = None
+    latest_score: ScoreResult | None = None
+    latest_decision: DecisionResult | None = None
+
+
+class ApplicationListResponse(StrictSchema):
+    """Paginated list of loan applications."""
+
+    items: list[ApplicationSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class HealthResponse(StrictSchema):
+    """Service readiness and loaded artifact metadata (no secrets or file paths)."""
+
+    status: Literal["ok", "degraded"]
+    model_loaded: bool
+    artifacts_verified: bool
+    demo_mode: bool
+    checkpoint_backend: str
+    policy_version: str
+    model_version: str
+    calibrator_version: str
+    generation_model: str
+    embedding_model: str
+
+
+class ErrorDetail(StrictSchema):
+    """Canonical structured error payload."""
+
+    code: str
+    message: str
+    details: Any = None
+    request_id: str
+
+
+class ErrorResponse(StrictSchema):
+    """Standard error wrapper returned by every failed API response."""
+
+    error: ErrorDetail

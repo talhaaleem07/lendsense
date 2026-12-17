@@ -52,6 +52,8 @@ An AI-assisted loan underwriting prototype that verifies applicant documents, pr
 
 - **Phase 3 Audit:** Executed 32-check Phase 3 gate audit (`src/audit_phase3.py`, `reports/phase3_audit.md`, `reports/claims_ledger_phase3.md`; offline LLM cache + read-only Neon `SELECT`s only) — **GO FOR PHASE 4 (WITH DAY 19 DECISIONS NOTED)** (`30 PASS`, `2 WARN`, `0 FAIL`: recomputed Day 13–18b metrics matched saved JSONs/docs, decoupled `agent/inference.py` reduced cold peak RSS from `513.9 MB` to `~291 MB` with training packages blocked, pinned `requirements.txt` / `requirements-api.txt` / `.env.example`, `159 passed, 1 skipped` offline pytest, flagged Neon connection pooling `~2.2–2.8s -> ~0.10–0.14s` and `api_uploads/` `.gitignore` / `UPLOAD_DIR` decisions for Day 19).
 
+- **Day 19:** Built the local FastAPI underwriting service (`api/config.py`, `api/schemas.py`, `api/errors.py`, `api/repository.py`, `api/db.py`, `api/deps.py`, `api/main.py`, `api/export_openapi.py`, `api/smoke.py`) exposing `/health`, `/applications`, `/documents`, `/score`, `/review`, and `/decision` with SHA-256 frozen-artifact startup verification, Neon `psycopg_pool` pooling (`3744.4 ms` fresh vs. `408.2 ms` pooled median), single-worker `CHECKPOINT_BACKEND=sqlite` guard, strict `DEMO_MODE` PDF upload validation (`register_allowed_slip_dir`), `reports/openapi.json`, `reports/api_design.md`, and `reports/api_smoke.md` (`11.819 s` startup, `279.9 MB` peak RSS, `14/14` offline API tests passing).
+
 ## Known Limitations
 
 - Clean digital synthetic salary-slip PDFs (`100` Day 13 slips) represent an upper bound for extraction (`100.00%`); scanned documents, noisy OCR, tilted phone photos, and handwritten slips remain untested.
@@ -78,3 +80,18 @@ An AI-assisted loan underwriting prototype that verifies applicant documents, pr
 ```
 
 Note: Frozen Day 14 extraction (`models/.extraction_eval_done`), Day 16 official `v1.0` RAG (`reports/rag_results.json`), Day 17 verify (`models/.verify_eval_done`), and Day 18 adversarial QA locks (`models/.agent_tests_frozen`) must not be re-run without clearing explicit audit locks; `audit_phase3.py` replays cached embeddings and saved results without spending LLM quota.
+
+## FastAPI Service (Day 19 Local Prototype — No Auth)
+
+> **DO NOT DEPLOY:** No authentication, user login, or rate limiting exists yet (planned for Day 20). Bind strictly to `127.0.0.1` and **run with `--workers 1`** because `CHECKPOINT_BACKEND=sqlite` (`SqliteSaver`) is single-process only.
+
+```powershell
+# Start local API (single worker, localhost only, demo-mode uploads enabled)
+.\.venv\Scripts\python.exe -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --workers 1
+
+# Run live smoke test and export OpenAPI schema
+.\.venv\Scripts\python.exe -m api.smoke
+.\.venv\Scripts\python.exe -m api.export_openapi
+```
+
+See [reports/api_design.md](reports/api_design.md) and [reports/api_smoke.md](reports/api_smoke.md) for endpoint contracts, status transitions, and live measurements.
