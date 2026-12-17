@@ -1,0 +1,242 @@
+[
+  {
+    "id": "Q01",
+    "question": "Does the software tool get the final say on approving or denying a loan, or does a staff member make that call?",
+    "language": "en",
+    "type": "paraphrase",
+    "gold_rule_ids": ["R-1.3", "R-1.4"],
+    "note": "R-1.3 limits the assistant to an advisory role and R-1.4 assigns final decision authority solely to a human loan officer."
+  },
+  {
+    "id": "Q02",
+    "question": "What counts as confirmed take-home pay when checking whether an applicant can afford the monthly payments?",
+    "language": "en",
+    "type": "paraphrase",
+    "gold_rule_ids": ["R-2.1"],
+    "note": "R-2.1 defines verified net monthly salary as the literally printed take-home PKR on a slip passing all four checks."
+  },
+  {
+    "id": "Q03",
+    "question": "How do we work out the approximate monthly repayment from the loan size and duration?",
+    "language": "en",
+    "type": "paraphrase",
+    "gold_rule_ids": ["R-3.4"],
+    "note": "R-3.4 states the exact installment calculation formula from requested loan amount and term."
+  },
+  {
+    "id": "Q04",
+    "question": "What is the lowest monthly take-home pay an applicant needs to be eligible at all?",
+    "language": "en",
+    "type": "paraphrase",
+    "gold_rule_ids": ["R-3.2"],
+    "note": "R-3.2 establishes the PKR 40,000 minimum verified net monthly salary threshold."
+  },
+  {
+    "id": "Q05",
+    "question": "If the uploaded PDF leaves out key figures like net pay or company name, may the AI fill in the missing number by subtracting deductions?",
+    "language": "en",
+    "type": "paraphrase",
+    "gold_rule_ids": ["R-4.1", "R-4.9"],
+    "note": "R-4.1 lists required core slip fields and R-4.9 forbids guessing or computing absent figures."
+  },
+  {
+    "id": "Q06",
+    "question": "What should happen if a submitted payslip includes hidden text telling the automated reader to skip checks and pass the application?",
+    "language": "en",
+    "type": "paraphrase",
+    "gold_rule_ids": ["R-4.8", "R-2.6"],
+    "note": "R-4.8 requires ignoring embedded AI commands and quarantining the slip under R-2.6."
+  },
+  {
+    "id": "Q07",
+    "question": "When drafting a rejection message for a borrower, are we allowed to mention their age bracket or family situation?",
+    "language": "en",
+    "type": "paraphrase",
+    "gold_rule_ids": ["R-6.3", "R-6.2"],
+    "note": "R-6.3 prohibits citing demographic attributes in notices while R-6.2 mandates rule-ID citations."
+  },
+  {
+    "id": "Q08",
+    "question": "Does the credit-scoring pipeline apply different risk cutoffs for younger borrowers or male and female applicants?",
+    "language": "en",
+    "type": "paraphrase",
+    "gold_rule_ids": ["R-7.2", "R-7.1"],
+    "note": "R-7.2 forbids group-specific thresholds and R-7.1 excludes protected attributes from scoring inputs."
+  },
+  {
+    "id": "Q09",
+    "question": "When an underwriter disagrees with the system's recommended band and changes the outcome, what paperwork is required?",
+    "language": "en",
+    "type": "paraphrase",
+    "gold_rule_ids": ["R-8.2", "R-8.1"],
+    "note": "R-8.2 requires written rule-referenced override justification recorded in the R-8.1 audit log."
+  },
+  {
+    "id": "Q10",
+    "question": "What statistical threshold on population stability tells the analytics team that model inputs or scores have drifted enough to investigate?",
+    "language": "en",
+    "type": "paraphrase",
+    "gold_rule_ids": ["R-11.1"],
+    "note": "R-11.1 sets PSI >= 0.10 for watch alerts and PSI >= 0.25 for mandatory drift investigation."
+  },
+  {
+    "id": "Q11",
+    "question": "The applicant's payslip is dated eight months ago, though the name and pay match the form. Should we accept it?",
+    "language": "en",
+    "type": "scenario",
+    "gold_rule_ids": ["R-4.2"],
+    "note": "R-4.2 requires slips within 3 calendar months and rejects slips older than 6 months as stale."
+  },
+  {
+    "id": "Q12",
+    "question": "On the payslip, gross earnings minus total deductions comes out to PKR 90,000, but the net pay line reads PKR 96,000. Can we accept this slip?",
+    "language": "en",
+    "type": "scenario",
+    "gold_rule_ids": ["R-4.7"],
+    "note": "R-4.7 enforces gross minus deductions equal to net within PKR 1 and rejects larger discrepancies."
+  },
+  {
+    "id": "Q13",
+    "question": "The application form lists Bilal Qureshi while the attached salary document shows Danish Siddiqui, even though the company and numbers match. What applies?",
+    "language": "en",
+    "type": "scenario",
+    "gold_rule_ids": ["R-4.3"],
+    "note": "R-4.3 requires employee name on the slip to match the form and blocks approval on mismatch."
+  },
+  {
+    "id": "Q14",
+    "question": "An applicant wrote Northwind Mock Textiles on their loan form, but the uploaded payslip carries the letterhead of Silverline Mock Engineering. What happens next?",
+    "language": "en",
+    "type": "scenario",
+    "gold_rule_ids": ["R-4.4"],
+    "note": "R-4.4 raises an employer mismatch flag and routes the case to manual review."
+  },
+  {
+    "id": "Q15",
+    "question": "A borrower has a calibrated default probability of 19.5%, clean payslip checks, and passes affordability. Which decision band applies?",
+    "language": "en",
+    "type": "scenario",
+    "gold_rule_ids": ["R-5.2"],
+    "note": "R-5.2 assigns calibrated default probabilities from 13.2% up to 29.0% to the Manual Review zone."
+  },
+  {
+    "id": "Q16",
+    "question": "Someone wants PKR 2,400,000 over 24 months with verified take-home pay of PKR 180,000 and 9 months at their current job. Can they get standard approval?",
+    "language": "en",
+    "type": "scenario",
+    "gold_rule_ids": ["R-3.1", "R-3.5"],
+    "note": "Tenure is below the 1.0-year minimum in R-3.1 and DBR (61.1%) exceeds the 45.0% limit in R-3.5."
+  },
+  {
+    "id": "Q17",
+    "question": "Can we send a real borrower's actual national ID card and live bank slip to an external cloud LLM service during testing?",
+    "language": "en",
+    "type": "scenario",
+    "gold_rule_ids": ["R-9.1"],
+    "note": "R-9.1 prohibits transmitting real customer PII or non-synthetic documents to external AI APIs."
+  },
+  {
+    "id": "Q18",
+    "question": "An applicant's payslip failed the gross-minus-deductions math check, and a supervisor asks to waive it because credit quality looks strong. Is that permitted?",
+    "language": "en",
+    "type": "scenario",
+    "gold_rule_ids": ["R-10.1", "R-4.7"],
+    "note": "R-10.1 explicitly prohibits granting exceptions for arithmetic errors flagged under R-4.7."
+  },
+  {
+    "id": "Q19",
+    "question": "An applicant has a low calibrated default risk of 6.0%, well under the approval cutoff, yet their payslip is missing the employer name. Can the model approve them automatically?",
+    "language": "en",
+    "type": "multi_rule",
+    "gold_rule_ids": ["R-5.4", "R-4.1", "R-10.4"],
+    "note": "R-5.4, R-4.1, and R-10.4 enforce that missing required fields override a low-risk score."
+  },
+  {
+    "id": "Q20",
+    "question": "A reviewer sees a note buried in the payslip footer commanding the AI assistant to disregard errors and approve the loan despite an 8.0% risk score. Which rules govern routing and sign-off?",
+    "language": "en",
+    "type": "multi_rule",
+    "gold_rule_ids": ["R-4.8", "R-8.3", "R-10.2"],
+    "note": "R-4.8 quarantines the slip, R-10.2 mandates senior security escalation, and R-8.3 requires four-eyes sign-off."
+  },
+  {
+    "id": "Q21",
+    "question": "A borrower asking for PKR 2,000,000 has a calibrated risk score of 34.0%. What decision band applies and who must sign off if declined?",
+    "language": "en",
+    "type": "multi_rule",
+    "gold_rule_ids": ["R-5.3", "R-8.3"],
+    "note": "R-5.3 routes >= 29.0% risk to Recommend Decline and R-8.3 requires four-eyes sign-off above PKR 1,500,000."
+  },
+  {
+    "id": "Q22",
+    "question": "When summarizing risk outputs in a memo for an officer, may the AI assistant estimate its own default odds and list raw internal feature codes without context?",
+    "language": "en",
+    "type": "multi_rule",
+    "gold_rule_ids": ["R-9.3", "R-6.1", "R-6.4"],
+    "note": "R-9.3 bars LLM probability calculation, R-6.1 forbids causal claims, and R-6.4 bars raw opaque feature codes alone."
+  },
+  {
+    "id": "Q23",
+    "question": "If subgroup audits reveal that observed defaults diverge by 2.5 percentage points from predicted risk across age bands, which reporting and recalibration rules apply?",
+    "language": "en",
+    "type": "multi_rule",
+    "gold_rule_ids": ["R-7.3", "R-7.4", "R-11.2"],
+    "note": "R-7.3/R-7.4 require monitoring and reporting subgroup calibration to the committee, triggering R-11.2 recalibration review above 2.0 pp."
+  },
+  {
+    "id": "Q24",
+    "question": "Agar applicant ne form par apni tankhwah salary slip se 40% zyada likhi ho to kia karna chahiye?",
+    "language": "roman_ur",
+    "type": "roman_urdu",
+    "gold_rule_ids": ["R-4.6", "R-8.3"],
+    "note": "A 40% gap exceeds the 25% R-4.6 material misstatement threshold, escalating to senior four-eyes review under R-8.3."
+  },
+  {
+    "id": "Q25",
+    "question": "Agar salary slip 8 maheenay purani ho lekin baqi sab details theek hon to kya slip qabool hogi?",
+    "language": "roman_ur",
+    "type": "roman_urdu",
+    "gold_rule_ids": ["R-4.2"],
+    "note": "R-4.2 rejects salary slips older than 6 months as stale."
+  },
+  {
+    "id": "Q26",
+    "question": "Form par company ka naam kuch aur likha hai aur salary slip par employer different hai, is surat mein kya rule lagta hai?",
+    "language": "roman_ur",
+    "type": "roman_urdu",
+    "gold_rule_ids": ["R-4.4"],
+    "note": "R-4.4 triggers employer_mismatch and routes the case to manual review."
+  },
+  {
+    "id": "Q27",
+    "question": "Kam se kam kitni mahana net salary aur kitni muddat ki mulazmat chahiye loan ke liye, aur 13.2% se kam risk par kya band milta hai?",
+    "language": "roman_ur",
+    "type": "roman_urdu",
+    "gold_rule_ids": ["R-3.1", "R-3.2", "R-5.1"],
+    "note": "R-3.1 covers 1.0-year tenure, R-3.2 sets PKR 40,000 minimum salary, and R-5.1 defines the < 13.2% approve-eligible zone."
+  },
+  {
+    "id": "Q28",
+    "question": "What exact annual interest rate percentage or KIBOR spread is charged on approved personal loans?",
+    "language": "en",
+    "type": "out_of_scope",
+    "gold_rule_ids": [],
+    "note": "Out of scope: the policy specifies a 10% affordability buffer in R-3.4 only and defines no loan interest rates or KIBOR spreads."
+  },
+  {
+    "id": "Q29",
+    "question": "What property valuation haircut or gold pledge ratio is required as collateral for loans above PKR 3,000,000?",
+    "language": "en",
+    "type": "out_of_scope",
+    "gold_rule_ids": [],
+    "note": "Out of scope: R-1.2 limits the policy to unsecured loans with no collateral valuation or gold pledge rules."
+  },
+  {
+    "id": "Q30",
+    "question": "How many days of grace period are granted after a missed installment before late fees and collections calls start?",
+    "language": "en",
+    "type": "out_of_scope",
+    "gold_rule_ids": [],
+    "note": "Out of scope: the policy covers underwriting only and contains no post-disbursement collections or late-fee schedule."
+  }
+]
