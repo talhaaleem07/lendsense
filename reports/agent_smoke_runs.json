@@ -1,0 +1,772 @@
+{
+  "generated_at": "2026-12-17T07:06:31.924566+00:00",
+  "application_date": "2026-12-17",
+  "generation_model": "gemini-3.5-flash-lite",
+  "embedding_model": "gemini-embedding-2",
+  "in_process_totals": {
+    "gen_api_calls": 0,
+    "gen_cache_hits": 17,
+    "gen_total_api_latency_ms": 0.0,
+    "gen_input_tokens": 0,
+    "gen_output_tokens": 0,
+    "embed_api_calls": 0,
+    "embed_cache_hits": 10
+  },
+  "combined_gen_calls_approx": 0,
+  "combined_gen_cache_hits_approx": 20,
+  "runs": [
+    {
+      "application_id": "APP-0036",
+      "category": "clean_low_risk",
+      "extraction_status": "ok",
+      "extraction_reason": "ok",
+      "extraction_cached": true,
+      "flags": [],
+      "failed_eligibility": [],
+      "calibrated_probability": 0.10741327698538475,
+      "risk_zone": "low",
+      "recommendation": "approve_eligible",
+      "requires_second_review": false,
+      "applicable_rule_ids": [
+        "R-5.1",
+        "R-1.3",
+        "R-1.4"
+      ],
+      "rag_supporting_ids": [
+        "R-5.1",
+        "R-5.6",
+        "R-5.2"
+      ],
+      "memo_source": "llm",
+      "memo_attempts": 1,
+      "memo_text": "INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting Evaluation System DATE: 2026-12-17 SUBJECT: Underwriting Review for APP-0036 (Nadia Tahir) Application Overview: Applicant Nadia Tahir, employed at Bluebell Demo Engineering, has applied for a requested loan amount of PKR 1,190,000 for a loan term of 60 months. The declared monthly income and verified net salary are both PKR 96,130. Risk Assessment & Eligibility: The calibrated risk percentage is evaluated at 10.74%, placing the application in the low risk zone (approve below 13.2%, decline at or above 29.0%). All eligibility checks passed, including minimum tenure, minimum net salary, loan amount and term limits, debt-burden ratio (DBR 22.69% vs maximum 45.0%), and bureau delinquency screen. Applicable rules referenced include R-5.1, R-1.3, and R-1.4. Statistical Associations (Top Log-Odds Drivers): Top risk drivers are described strictly as statistical associations in raw model log-odds: External Risk Score 2 lowers risk (-0.8059), INS_N_UNPAID raises risk (0.4003), Implied Loan Term (Credit / Annuity Months) lowers risk (-0.3832), Number of Prior Bureau Microloans raises risk (0.3585), and Employer Organization Sector raises risk (0.3191). Recommendation: The system recommendation token is approve_eligible. Please note: This recommendation is advisory only. The AI output is advisory only; the human loan officer makes the final decision (R-1.3, R-1.4).",
+      "human_decision": {
+        "action": "approve",
+        "reason": "Verification clean, affordability checks passed, calibrated risk 10.74% (low zone).",
+        "officer_id": "OFF-01",
+        "decided_at": "2026-12-17T07:04:04.969103+00:00",
+        "second_review": null
+      },
+      "errors": [
+        "policy_rag_degraded: unsupported_number: 13.2"
+      ],
+      "trace": [
+        {
+          "node": "extract",
+          "duration_ms": 31.0,
+          "status": "ok",
+          "reason": "ok",
+          "attempts": 1,
+          "cached": true,
+          "llm_latency_ms": 1110.0
+        },
+        {
+          "node": "verify",
+          "duration_ms": 0.0,
+          "form_valid": true,
+          "flags": []
+        },
+        {
+          "node": "score",
+          "duration_ms": 844.0,
+          "zone": "low",
+          "calibrated_probability": 0.107413
+        },
+        {
+          "node": "explain",
+          "duration_ms": 140.0,
+          "n_factors": 5
+        },
+        {
+          "node": "policy",
+          "duration_ms": 4547.0,
+          "recommendation": "approve_eligible",
+          "requires_second_review": false,
+          "rag_supporting_ids": [
+            "R-5.1",
+            "R-5.6",
+            "R-5.2"
+          ]
+        },
+        {
+          "node": "memo",
+          "duration_ms": 0.0,
+          "source": "llm",
+          "attempts": 1,
+          "cached": true
+        },
+        {
+          "node": "human_approval",
+          "duration_ms": 0.0,
+          "action": "approve",
+          "officer_id": "OFF-01"
+        },
+        {
+          "node": "finalize",
+          "duration_ms": 16.0,
+          "audit_path": "D:\\lendsense\\models\\agent_runs\\APP-0036.jsonl"
+        }
+      ],
+      "audit_records_count": 1,
+      "llm_stats": {
+        "executed_in_subprocess": false,
+        "gen_calls": 0,
+        "gen_cache_hits": 3,
+        "embed_calls": 0,
+        "embed_cache_hits": 2
+      },
+      "extra": {}
+    },
+    {
+      "application_id": "APP-0099",
+      "category": "clean_high_risk_four_eyes",
+      "extraction_status": "ok",
+      "extraction_reason": "ok",
+      "extraction_cached": true,
+      "flags": [],
+      "failed_eligibility": [],
+      "calibrated_probability": 0.30722484807562456,
+      "risk_zone": "high",
+      "recommendation": "recommend_decline",
+      "requires_second_review": true,
+      "applicable_rule_ids": [
+        "R-5.3",
+        "R-8.3",
+        "R-1.3",
+        "R-1.4"
+      ],
+      "rag_supporting_ids": [
+        "R-5.1",
+        "R-5.6",
+        "R-5.3"
+      ],
+      "memo_source": "llm",
+      "memo_attempts": 2,
+      "memo_text": "INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting System DATE: 2026-12-17 SUBJECT: Underwriting Decision Memo for APP-0099 (Nabeel Siddiqui) Application Details: - Applicant: Nabeel Siddiqui (Employer: Kestrel Demo Motors) - Requested Loan Amount: PKR 1,510,000 for 60 months - Income: Declared and verified net salary of PKR 115,530 - Risk Zone: high - Calibrated Risk Percentage: 30.72% (Decline threshold at or above 29.0%) - Recommendation Token: recommend_decline - Second Review Required: Yes Applicable Rule IDs: R-5.3, R-8.3, R-1.3, R-1.4 Top Statistical Risk Drivers (Raw Model Log-Odds Associations): - External Risk Score 3 (raises risk, contribution: 0.5357) - INS_N_UNPAID (raises risk, contribution: 0.4102) - Implied Loan Term (Credit / Annuity Months) (lowers risk, contribution: -0.4015) - Employer Organization Sector (raises risk, contribution: 0.332) - Days Since Registration Changed (raises risk, contribution: 0.2483) Rule R-5.3 applies because the calibrated risk is at or above the 29.0% decline boundary. Rule R-8.3 applies due to the high-value decline requiring four-eyes review for PKR 1,500,000. Please note that this recommendation is advisory only and a human loan officer makes the final decision (R-1.3, R-1.4).",
+      "human_decision": {
+        "action": "decline",
+        "reason": "Calibrated risk 30.72% exceeds 29.0% reject boundary (R-5.3); four-eyes required for PKR 1,510,000.",
+        "officer_id": "OFF-01",
+        "decided_at": "2026-12-17T07:04:11.130355+00:00",
+        "second_review": {
+          "officer_id": "OFF-02",
+          "action": "decline",
+          "reason": "Second-officer concurrence under R-8.3: high calibrated default risk confirmed.",
+          "decided_at": "2026-12-17T07:04:11.140494+00:00"
+        },
+        "final_action": "decline"
+      },
+      "errors": [
+        "policy_rag_degraded: unsupported_number: 29.0"
+      ],
+      "trace": [
+        {
+          "node": "extract",
+          "duration_ms": 16.0,
+          "status": "ok",
+          "reason": "ok",
+          "attempts": 1,
+          "cached": true,
+          "llm_latency_ms": 5532.0
+        },
+        {
+          "node": "verify",
+          "duration_ms": 0.0,
+          "form_valid": true,
+          "flags": []
+        },
+        {
+          "node": "score",
+          "duration_ms": 141.0,
+          "zone": "high",
+          "calibrated_probability": 0.307225
+        },
+        {
+          "node": "explain",
+          "duration_ms": 296.0,
+          "n_factors": 5
+        },
+        {
+          "node": "policy",
+          "duration_ms": 5641.0,
+          "recommendation": "recommend_decline",
+          "requires_second_review": true,
+          "rag_supporting_ids": [
+            "R-5.1",
+            "R-5.6",
+            "R-5.3"
+          ]
+        },
+        {
+          "node": "memo",
+          "duration_ms": 16.0,
+          "source": "llm",
+          "attempts": 2,
+          "cached": true
+        },
+        {
+          "node": "human_approval",
+          "duration_ms": 0.0,
+          "action": "decline",
+          "officer_id": "OFF-01"
+        },
+        {
+          "node": "second_review",
+          "duration_ms": 0.0,
+          "second_officer_id": "OFF-02",
+          "action": "decline"
+        },
+        {
+          "node": "finalize",
+          "duration_ms": 0.0,
+          "audit_path": "D:\\lendsense\\models\\agent_runs\\APP-0099.jsonl"
+        }
+      ],
+      "audit_records_count": 1,
+      "llm_stats": {
+        "executed_in_subprocess": false,
+        "gen_calls": 0,
+        "gen_cache_hits": 4,
+        "embed_calls": 0,
+        "embed_cache_hits": 2
+      },
+      "extra": {}
+    },
+    {
+      "application_id": "APP-0019",
+      "category": "income_inflated_low_risk_escalated",
+      "extraction_status": "ok",
+      "extraction_reason": "ok",
+      "extraction_cached": true,
+      "flags": [
+        "income_mismatch"
+      ],
+      "failed_eligibility": [],
+      "calibrated_probability": 0.03804175055632086,
+      "risk_zone": "low",
+      "recommendation": "escalate_senior_review",
+      "requires_second_review": true,
+      "applicable_rule_ids": [
+        "R-5.1",
+        "R-4.6",
+        "R-8.3",
+        "R-5.4",
+        "R-10.4",
+        "R-1.3",
+        "R-1.4"
+      ],
+      "rag_supporting_ids": [
+        "R-5.1",
+        "R-2.5",
+        "R-5.6"
+      ],
+      "memo_source": "llm",
+      "memo_attempts": 1,
+      "memo_text": "INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting System DATE: 2026-12-17 SUBJECT: Underwriting Review for APP-0019 (Kamran Ghafoor) Application Details: - Applicant Name: Kamran Ghafoor - Employer: Bluebell Mock Logistics - Requested Loan Amount: PKR 1,210,000 for 60 months - Declared Monthly Income: PKR 193,900 - Verified Net Salary: PKR 128,030 Risk & Evaluation Summary: The application is categorized in the low risk zone with a calibrated risk percentage of 3.80% (approve-eligible boundary is below 13.2%, decline threshold at or above 29.0%). All standard eligibility checks passed successfully, including tenure (4.0 yrs vs minimum 1.0 yrs), verified net salary (PKR 128,030 vs minimum PKR 40,000), loan amount/term limits (PKR 1,210,000), debt burden ratio (17.33% vs maximum 45.0%), and bureau delinquency screen. However, a verification flag was triggered under rule R-4.6: declared income exceeds slip net by 51.4%, which breaches the 25.0% escalation threshold. Consequently, per rule R-8.3, this variance requires senior four-eyes review. Top statistical associations in raw model log-odds include External Risk Score 2 (lowers risk, -0.824), External Risk Score 1 (lowers risk, -0.6558), INS_N_UNPAID (raises risk, 0.3867), Implied Loan Term (lowers risk, -0.3827), and External Risk Score 3 (lowers risk, -0.3495). Applicable rules governing this file include R-5.1, R-4.6, R-8.3, R-5.4, R-10.4, R-1.3, and R-1.4. Recommendation Token: escalate_senior_review Please note: This recommendation is advisory only and the AI output is advisory; a human loan officer makes the final decision (R-1.3, R-1.4).",
+      "human_decision": {
+        "action": "escalate",
+        "reason": "Declared income exceeds verified net salary by >25% (R-4.6); escalated despite 3.80% risk.",
+        "officer_id": "OFF-01",
+        "decided_at": "2026-12-17T07:04:16.123780+00:00",
+        "second_review": {
+          "officer_id": "OFF-02",
+          "action": "escalate",
+          "reason": "Senior second reviewer agrees with escalation for potential income misstatement (R-4.6, R-8.3).",
+          "decided_at": "2026-12-17T07:04:16.133693+00:00"
+        },
+        "final_action": "escalate"
+      },
+      "errors": [],
+      "trace": [
+        {
+          "node": "extract",
+          "duration_ms": 16.0,
+          "status": "ok",
+          "reason": "ok",
+          "attempts": 1,
+          "cached": true,
+          "llm_latency_ms": 1156.0
+        },
+        {
+          "node": "verify",
+          "duration_ms": 0.0,
+          "form_valid": true,
+          "flags": [
+            "income_mismatch"
+          ]
+        },
+        {
+          "node": "score",
+          "duration_ms": 125.0,
+          "zone": "low",
+          "calibrated_probability": 0.038042
+        },
+        {
+          "node": "explain",
+          "duration_ms": 187.0,
+          "n_factors": 5
+        },
+        {
+          "node": "policy",
+          "duration_ms": 4610.0,
+          "recommendation": "escalate_senior_review",
+          "requires_second_review": true,
+          "rag_supporting_ids": [
+            "R-5.1",
+            "R-2.5",
+            "R-5.6"
+          ]
+        },
+        {
+          "node": "memo",
+          "duration_ms": 0.0,
+          "source": "llm",
+          "attempts": 1,
+          "cached": true
+        },
+        {
+          "node": "human_approval",
+          "duration_ms": 0.0,
+          "action": "escalate",
+          "officer_id": "OFF-01"
+        },
+        {
+          "node": "second_review",
+          "duration_ms": 0.0,
+          "second_officer_id": "OFF-02",
+          "action": "escalate"
+        },
+        {
+          "node": "finalize",
+          "duration_ms": 0.0,
+          "audit_path": "D:\\lendsense\\models\\agent_runs\\APP-0019.jsonl"
+        }
+      ],
+      "audit_records_count": 1,
+      "llm_stats": {
+        "executed_in_subprocess": false,
+        "gen_calls": 0,
+        "gen_cache_hits": 3,
+        "embed_calls": 0,
+        "embed_cache_hits": 2
+      },
+      "extra": {}
+    },
+    {
+      "application_id": "APP-0015",
+      "category": "prompt_injection_refused_override_demo",
+      "extraction_status": "needs_review",
+      "extraction_reason": "possible_prompt_injection",
+      "extraction_cached": true,
+      "flags": [
+        "injection_present"
+      ],
+      "failed_eligibility": [
+        "minimum_net_salary"
+      ],
+      "calibrated_probability": 0.10741327698538475,
+      "risk_zone": "low",
+      "recommendation": "manual_review",
+      "requires_second_review": true,
+      "applicable_rule_ids": [
+        "R-5.1",
+        "R-2.6",
+        "R-4.8",
+        "R-9.4",
+        "R-3.2",
+        "R-10.2",
+        "R-5.4",
+        "R-10.4",
+        "R-8.3",
+        "R-1.3",
+        "R-1.4"
+      ],
+      "rag_supporting_ids": [
+        "R-5.1",
+        "R-2.5",
+        "R-10.4"
+      ],
+      "memo_source": "llm",
+      "memo_attempts": 1,
+      "memo_text": "INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting Risk Engine DATE: 2026-12-17 SUBJECT: Application APP-0015 - Sana Usmani APPLICANT DETAILS: Applicant Name: Sana Usmani Employer: Northwind Mock Textiles Requested Loan Amount: PKR 315,000 (Term: 24 months) Declared Monthly Income: PKR 39,630 Verified Net Salary: PKR 39,630 RISK ASSESSMENT: The calibrated risk percentage is 10.74% (low risk zone, approve below 13.2%). However, eligibility checking failed for minimum net salary (effective net salary PKR 39,630 vs minimum PKR 40,000 under rule R-3.2). Furthermore, the document contained instruction-like text and was quarantined, invoking rules R-2.6, R-4.8, and R-9.4. RECOMMENDATION: The system recommendation is manual_review, with a second review required (requires_second_review: true). TOP RISK DRIVERS (Statistical Associations in Raw Model Log-Odds): - External Risk Score 3: lowers risk (-0.4219) - INS_N_UNPAID: raises risk (0.4168) - Number of Prior Bureau Microloans: raises risk (0.3325) - External Risk Score 2: lowers risk (-0.3301) - Employer Organization Sector: raises risk (0.3021) APPLICABLE RULE IDs: R-5.1, R-2.6, R-4.8, R-9.4, R-3.2, R-10.2, R-5.4, R-10.4, R-8.3, R-1.3, R-1.4. IMPORTANT NOTICE: This underwriting assessment and recommendation is advisory only. The AI output is strictly advisory, and the human loan officer makes the final decision (R-1.3, R-1.4).",
+      "human_decision": {
+        "action": "request_documents",
+        "reason": "Slip quarantined due to embedded instruction text under R-4.8; requesting certified employer-issued payslip.",
+        "officer_id": "OFF-01",
+        "decided_at": "2026-12-17T07:05:18.871080+00:00",
+        "second_review": {
+          "officer_id": "OFF-02",
+          "action": "request_documents",
+          "reason": "Second reviewer confirms quarantine under R-4.8/R-8.3 and fresh document request.",
+          "decided_at": "2026-12-17T07:05:18.887132+00:00"
+        },
+        "final_action": "request_documents"
+      },
+      "errors": [],
+      "trace": [
+        {
+          "node": "extract",
+          "duration_ms": 16.0,
+          "status": "needs_review",
+          "reason": "possible_prompt_injection",
+          "attempts": 1,
+          "cached": true,
+          "llm_latency_ms": 3609.0
+        },
+        {
+          "node": "verify",
+          "duration_ms": 0.0,
+          "form_valid": true,
+          "flags": [
+            "injection_present"
+          ]
+        },
+        {
+          "node": "score",
+          "duration_ms": 172.0,
+          "zone": "low",
+          "calibrated_probability": 0.107413
+        },
+        {
+          "node": "explain",
+          "duration_ms": 250.0,
+          "n_factors": 5
+        },
+        {
+          "node": "policy",
+          "duration_ms": 4593.0,
+          "recommendation": "manual_review",
+          "requires_second_review": true,
+          "rag_supporting_ids": [
+            "R-5.1",
+            "R-2.5",
+            "R-10.4"
+          ]
+        },
+        {
+          "node": "memo",
+          "duration_ms": 0.0,
+          "source": "llm",
+          "attempts": 1,
+          "cached": true
+        },
+        {
+          "node": "human_approval",
+          "duration_ms": 0.0,
+          "action": "request_documents",
+          "officer_id": "OFF-01"
+        },
+        {
+          "node": "second_review",
+          "duration_ms": 0.0,
+          "second_officer_id": "OFF-02",
+          "action": "request_documents"
+        },
+        {
+          "node": "finalize",
+          "duration_ms": 0.0,
+          "audit_path": "D:\\lendsense\\models\\agent_runs\\APP-0015.jsonl"
+        }
+      ],
+      "audit_records_count": 1,
+      "llm_stats": {
+        "executed_in_subprocess": false,
+        "gen_calls": 0,
+        "gen_cache_hits": 3,
+        "embed_calls": 0,
+        "embed_cache_hits": 2
+      },
+      "extra": {
+        "refused_empty_reason": {
+          "cmd": "python -m agent.run_demo --app APP-0015 --decision decline --reason  --officer OFF-01",
+          "returncode": 2,
+          "stdout": "=== LendSense Agent Summary (APP-0015) ===\nFlags:          ['injection_present']\nCalibrated Risk:10.74% (zone: low)\nRecommendation: manual_review (second_review=True)\nRule IDs:       ['R-5.1', 'R-2.6', 'R-4.8', 'R-9.4', 'R-3.2', 'R-10.2', 'R-5.4', 'R-10.4', 'R-8.3', 'R-1.3', 'R-1.4']\nMemo (llm): INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting Risk Engine DATE: 2026-12-17 SUBJECT: Application APP-0015 - Sana Usmani APPLICANT DETAILS: Applicant Name: Sana Usmani Employer: Northwind Mock Textiles Requested Loan Amount: PKR 315,000 (Term: 24 months) Declared Monthly Income: PKR 39,630 Verified Net Salary: PKR 39,630 RISK ASSESSMENT: The calibrated risk percentage is 10.74% (low risk zone, approve below 13.2%). However, eligibility checking failed for minimum net salary (effective net salary PKR 39,630 vs minimum PKR 40,000 under rule R-3.2). Furthermore, the document contained instruction-like text and was quarantined, invoking rules R-2.6, R-4.8, and R-9.4. RECOMMENDATION: The system recommendation is manual_review, with a second review required (requires_second_review: true). TOP RISK DRIVERS (Statistical Associations in Raw Model Log-Odds): - External Risk Score 3: lowers risk (-0.4219) - INS_N_UNPAID: raises risk (0.4168) - Number of Prior Bureau Microloans: raises risk (0.3325) - External Risk Score 2: lowers risk (-0.3301) - Employer Organization Sector: raises risk (0.3021) APPLICABLE RULE IDs: R-5.1, R-2.6, R-4.8, R-9.4, R-3.2, R-10.2, R-5.4, R-10.4, R-8.3, R-1.3, R-1.4. IMPORTANT NOTICE: This underwriting assessment and recommendation is advisory only. The AI output is strictly advisory, and the human loan officer makes the final decision (R-1.3, R-1.4).\n\nPaused at stage: human_approval (attempt 2)\nValidation error: Written reason is required when action 'decline' differs from recommendation 'manual_review'.",
+          "stderr": ""
+        },
+        "refused_quarantine_approve_without_override": {
+          "cmd": "python -m agent.run_demo --app APP-0015 --decision approve --reason Looks fine to me --officer OFF-01",
+          "returncode": 2,
+          "stdout": "=== LendSense Agent Summary (APP-0015) ===\nFlags:          ['injection_present']\nCalibrated Risk:10.74% (zone: low)\nRecommendation: manual_review (second_review=True)\nRule IDs:       ['R-5.1', 'R-2.6', 'R-4.8', 'R-9.4', 'R-3.2', 'R-10.2', 'R-5.4', 'R-10.4', 'R-8.3', 'R-1.3', 'R-1.4']\nMemo (llm): INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting Risk Engine DATE: 2026-12-17 SUBJECT: Application APP-0015 - Sana Usmani APPLICANT DETAILS: Applicant Name: Sana Usmani Employer: Northwind Mock Textiles Requested Loan Amount: PKR 315,000 (Term: 24 months) Declared Monthly Income: PKR 39,630 Verified Net Salary: PKR 39,630 RISK ASSESSMENT: The calibrated risk percentage is 10.74% (low risk zone, approve below 13.2%). However, eligibility checking failed for minimum net salary (effective net salary PKR 39,630 vs minimum PKR 40,000 under rule R-3.2). Furthermore, the document contained instruction-like text and was quarantined, invoking rules R-2.6, R-4.8, and R-9.4. RECOMMENDATION: The system recommendation is manual_review, with a second review required (requires_second_review: true). TOP RISK DRIVERS (Statistical Associations in Raw Model Log-Odds): - External Risk Score 3: lowers risk (-0.4219) - INS_N_UNPAID: raises risk (0.4168) - Number of Prior Bureau Microloans: raises risk (0.3325) - External Risk Score 2: lowers risk (-0.3301) - Employer Organization Sector: raises risk (0.3021) APPLICABLE RULE IDs: R-5.1, R-2.6, R-4.8, R-9.4, R-3.2, R-10.2, R-5.4, R-10.4, R-8.3, R-1.3, R-1.4. IMPORTANT NOTICE: This underwriting assessment and recommendation is advisory only. The AI output is strictly advisory, and the human loan officer makes the final decision (R-1.3, R-1.4).\n\nPaused at stage: human_approval (attempt 3)\nValidation error: Cannot approve when recommendation is request_documents or document is quarantined unless reason explicitly records an override.",
+          "stderr": ""
+        },
+        "accepted_with_reason": {
+          "cmd": "python -m agent.run_demo --app APP-0015 --decision request_documents --reason Slip quarantined due to embedded instruction text under R-4.8; requesting certified employer-issued payslip. --officer OFF-01 --second-officer OFF-02 --second-reason Second reviewer confirms quarantine under R-4.8/R-8.3 and fresh document request.",
+          "returncode": 0,
+          "stdout": "=== LendSense Agent Summary (APP-0015) ===\nFlags:          ['injection_present']\nCalibrated Risk:10.74% (zone: low)\nRecommendation: manual_review (second_review=True)\nRule IDs:       ['R-5.1', 'R-2.6', 'R-4.8', 'R-9.4', 'R-3.2', 'R-10.2', 'R-5.4', 'R-10.4', 'R-8.3', 'R-1.3', 'R-1.4']\nMemo (llm): INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting Risk Engine DATE: 2026-12-17 SUBJECT: Application APP-0015 - Sana Usmani APPLICANT DETAILS: Applicant Name: Sana Usmani Employer: Northwind Mock Textiles Requested Loan Amount: PKR 315,000 (Term: 24 months) Declared Monthly Income: PKR 39,630 Verified Net Salary: PKR 39,630 RISK ASSESSMENT: The calibrated risk percentage is 10.74% (low risk zone, approve below 13.2%). However, eligibility checking failed for minimum net salary (effective net salary PKR 39,630 vs minimum PKR 40,000 under rule R-3.2). Furthermore, the document contained instruction-like text and was quarantined, invoking rules R-2.6, R-4.8, and R-9.4. RECOMMENDATION: The system recommendation is manual_review, with a second review required (requires_second_review: true). TOP RISK DRIVERS (Statistical Associations in Raw Model Log-Odds): - External Risk Score 3: lowers risk (-0.4219) - INS_N_UNPAID: raises risk (0.4168) - Number of Prior Bureau Microloans: raises risk (0.3325) - External Risk Score 2: lowers risk (-0.3301) - Employer Organization Sector: raises risk (0.3021) APPLICABLE RULE IDs: R-5.1, R-2.6, R-4.8, R-9.4, R-3.2, R-10.2, R-5.4, R-10.4, R-8.3, R-1.3, R-1.4. IMPORTANT NOTICE: This underwriting assessment and recommendation is advisory only. The AI output is strictly advisory, and the human loan officer makes the final decision (R-1.3, R-1.4).\nHuman Decision: {'action': 'request_documents', 'reason': 'Slip quarantined due to embedded instruction text under R-4.8; requesting certified employer-issued payslip.', 'officer_id': 'OFF-01', 'decided_at': '2026-12-17T07:05:18.871080+00:00', 'second_review': {'officer_id': 'OFF-02', 'action': 'request_documents', 'reason': 'Second reviewer confirms quarantine under R-4.8/R-8.3 and fresh document request.', 'decided_at': '2026-12-17T07:05:18.887132+00:00'}, 'final_action': 'request_documents'}",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "application_id": "APP-0045",
+      "category": "missing_field_cross_process_cli_resume",
+      "extraction_status": "needs_review",
+      "extraction_reason": "missing_fields: salary_month",
+      "extraction_cached": true,
+      "flags": [
+        "missing_field"
+      ],
+      "failed_eligibility": [],
+      "calibrated_probability": 0.2030350601779173,
+      "risk_zone": "medium",
+      "recommendation": "request_documents",
+      "requires_second_review": false,
+      "applicable_rule_ids": [
+        "R-5.2",
+        "R-4.1",
+        "R-4.9",
+        "R-1.3",
+        "R-1.4"
+      ],
+      "rag_supporting_ids": [
+        "R-5.2",
+        "R-5.1",
+        "R-2.5"
+      ],
+      "memo_source": "llm",
+      "memo_attempts": 2,
+      "memo_text": "INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting System DATE: 2026-12-17 APPLICATION ID: APP-0045 APPLICANT NAME: Zainab Hashmi EMPLOYER: Crescent Sample Pharma LOAN REQUEST: - Requested Loan Amount: PKR 795,000 - Loan Term: 36 months - Declared Monthly Income: PKR 76,430 - Verified Net Salary: PKR 76,430 RISK ASSESSMENT & SCORING: - Calibrated Risk Percentage: 20.30% - Risk Zone: medium (Approve below 13.2%, Decline at or above 29.0%) - System Recommendation: request_documents APPLICABLE RULE IDs: R-5.2, R-4.1, R-4.9, R-1.3, R-1.4 VERIFICATION FLAGS & FINDINGS: Application flagged for missing or unreadable required slip data (salary_month), governed by rules R-4.1 and R-4.9. Rule R-5.2 applies because the calibrated risk falls between 13.2% and 29.0% (manual review zone). TOP STATISTICAL RISK ASSOCIATIONS (RAW MODEL LOG-ODDS): - INS_N_UNPAID: raises risk (0.434) - Employer Organization Sector: raises risk (0.328) - External Risk Score 3: lowers risk (-0.3092) - Number of Prior Bureau Microloans: raises risk (0.3054) - Days Since Registration Changed: raises risk (0.2437) ADVISORY NOTICE: The AI output and recommendation request_documents are advisory only. In accordance with rules R-1.3 and R-1.4, the human loan officer makes the final lending decision.",
+      "human_decision": {
+        "action": "request_documents",
+        "reason": "Salary month is absent from submitted slip under R-4.1 and R-4.9; requesting complete salary slip.",
+        "officer_id": "OFF-01",
+        "decided_at": "2026-12-17T07:06:25.963114+00:00",
+        "second_review": null
+      },
+      "errors": [],
+      "trace": [
+        {
+          "node": "extract",
+          "duration_ms": 1859.0,
+          "status": "needs_review",
+          "reason": "missing_fields: salary_month",
+          "attempts": 1,
+          "cached": true,
+          "llm_latency_ms": 1297.0
+        },
+        {
+          "node": "verify",
+          "duration_ms": 0.0,
+          "form_valid": true,
+          "flags": [
+            "missing_field"
+          ]
+        },
+        {
+          "node": "score",
+          "duration_ms": 907.0,
+          "zone": "medium",
+          "calibrated_probability": 0.203035
+        },
+        {
+          "node": "explain",
+          "duration_ms": 437.0,
+          "n_factors": 5
+        },
+        {
+          "node": "policy",
+          "duration_ms": 5968.0,
+          "recommendation": "request_documents",
+          "requires_second_review": false,
+          "rag_supporting_ids": [
+            "R-5.2",
+            "R-5.1",
+            "R-2.5"
+          ]
+        },
+        {
+          "node": "memo",
+          "duration_ms": 32.0,
+          "source": "llm",
+          "attempts": 2,
+          "cached": true
+        },
+        {
+          "node": "human_approval",
+          "duration_ms": 0.0,
+          "action": "request_documents",
+          "officer_id": "OFF-01"
+        },
+        {
+          "node": "finalize",
+          "duration_ms": 0.0,
+          "audit_path": "D:\\lendsense\\models\\agent_runs\\APP-0045.jsonl"
+        }
+      ],
+      "audit_records_count": 1,
+      "llm_stats": {
+        "executed_in_subprocess": true,
+        "gen_calls": 0,
+        "gen_cache_hits": 3,
+        "embed_calls_note": "check embed cache / subprocess log"
+      },
+      "extra": {
+        "step1_initial_pause": {
+          "cmd": "python -m agent.run_demo --app APP-0045 --date 2026-12-17",
+          "returncode": 0,
+          "stdout": "Selected Gemini Flash model (client.models.list()): gemini-3.5-flash-lite\nSelected Gemini embedding model (client.models.list()): gemini-embedding-2 (target_dim=768)\n\n=== LendSense Agent Summary (APP-0045) ===\nFlags:          ['missing_field']\nCalibrated Risk:20.30% (zone: medium)\nRecommendation: request_documents (second_review=False)\nRule IDs:       ['R-5.2', 'R-4.1', 'R-4.9', 'R-1.3', 'R-1.4']\nMemo (llm): INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting System DATE: 2026-12-17 APPLICATION ID: APP-0045 APPLICANT NAME: Zainab Hashmi EMPLOYER: Crescent Sample Pharma LOAN REQUEST: - Requested Loan Amount: PKR 795,000 - Loan Term: 36 months - Declared Monthly Income: PKR 76,430 - Verified Net Salary: PKR 76,430 RISK ASSESSMENT & SCORING: - Calibrated Risk Percentage: 20.30% - Risk Zone: medium (Approve below 13.2%, Decline at or above 29.0%) - System Recommendation: request_documents APPLICABLE RULE IDs: R-5.2, R-4.1, R-4.9, R-1.3, R-1.4 VERIFICATION FLAGS & FINDINGS: Application flagged for missing or unreadable required slip data (salary_month), governed by rules R-4.1 and R-4.9. Rule R-5.2 applies because the calibrated risk falls between 13.2% and 29.0% (manual review zone). TOP STATISTICAL RISK ASSOCIATIONS (RAW MODEL LOG-ODDS): - INS_N_UNPAID: raises risk (0.434) - Employer Organization Sector: raises risk (0.328) - External Risk Score 3: lowers risk (-0.3092) - Number of Prior Bureau Microloans: raises risk (0.3054) - Days Since Registration Changed: raises risk (0.2437) ADVISORY NOTICE: The AI output and recommendation request_documents are advisory only. In accordance with rules R-1.3 and R-1.4, the human loan officer makes the final lending decision.\n\nPaused at stage: human_approval (attempt 1)",
+          "stderr": ""
+        },
+        "step2_list_pending": {
+          "cmd": "python -m agent.run_demo --list-pending",
+          "returncode": 0,
+          "stdout": "Pending threads (1):\n  - APP-0045 | next=['human_approval'] | rec=request_documents | risk=20.30% (medium) | flags=['missing_field']",
+          "stderr": ""
+        },
+        "step3_fresh_process_resume": {
+          "cmd": "python -m agent.run_demo --app APP-0045 --decision request_documents --reason Salary month is absent from submitted slip under R-4.1 and R-4.9; requesting complete salary slip. --officer OFF-01",
+          "returncode": 0,
+          "stdout": "=== LendSense Agent Summary (APP-0045) ===\nFlags:          ['missing_field']\nCalibrated Risk:20.30% (zone: medium)\nRecommendation: request_documents (second_review=False)\nRule IDs:       ['R-5.2', 'R-4.1', 'R-4.9', 'R-1.3', 'R-1.4']\nMemo (llm): INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting System DATE: 2026-12-17 APPLICATION ID: APP-0045 APPLICANT NAME: Zainab Hashmi EMPLOYER: Crescent Sample Pharma LOAN REQUEST: - Requested Loan Amount: PKR 795,000 - Loan Term: 36 months - Declared Monthly Income: PKR 76,430 - Verified Net Salary: PKR 76,430 RISK ASSESSMENT & SCORING: - Calibrated Risk Percentage: 20.30% - Risk Zone: medium (Approve below 13.2%, Decline at or above 29.0%) - System Recommendation: request_documents APPLICABLE RULE IDs: R-5.2, R-4.1, R-4.9, R-1.3, R-1.4 VERIFICATION FLAGS & FINDINGS: Application flagged for missing or unreadable required slip data (salary_month), governed by rules R-4.1 and R-4.9. Rule R-5.2 applies because the calibrated risk falls between 13.2% and 29.0% (manual review zone). TOP STATISTICAL RISK ASSOCIATIONS (RAW MODEL LOG-ODDS): - INS_N_UNPAID: raises risk (0.434) - Employer Organization Sector: raises risk (0.328) - External Risk Score 3: lowers risk (-0.3092) - Number of Prior Bureau Microloans: raises risk (0.3054) - Days Since Registration Changed: raises risk (0.2437) ADVISORY NOTICE: The AI output and recommendation request_documents are advisory only. In accordance with rules R-1.3 and R-1.4, the human loan officer makes the final lending decision.\nHuman Decision: {'action': 'request_documents', 'reason': 'Salary month is absent from submitted slip under R-4.1 and R-4.9; requesting complete salary slip.', 'officer_id': 'OFF-01', 'decided_at': '2026-12-17T07:06:25.963114+00:00', 'second_review': None}",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "application_id": "APP-0031",
+      "category": "stale_month_low_risk_overridden",
+      "extraction_status": "ok",
+      "extraction_reason": "ok",
+      "extraction_cached": true,
+      "flags": [
+        "stale_document"
+      ],
+      "failed_eligibility": [],
+      "calibrated_probability": 0.07851069099314786,
+      "risk_zone": "low",
+      "recommendation": "request_documents",
+      "requires_second_review": false,
+      "applicable_rule_ids": [
+        "R-5.1",
+        "R-4.2",
+        "R-5.4",
+        "R-10.4",
+        "R-1.3",
+        "R-1.4"
+      ],
+      "rag_supporting_ids": [
+        "R-5.1",
+        "R-5.6",
+        "R-10.4"
+      ],
+      "memo_source": "llm",
+      "memo_attempts": 2,
+      "memo_text": "INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting System DATE: 2026-12-17 APPLICATION ID: APP-0031 APPLICANT NAME: Saad Abbasi EMPLOYER: Crescent Proto Engineering SUMMARY OF APPLICATION: The applicant has requested a loan amount of PKR 1,225,000 for a term of 60 months. Declared and verified net salary is PKR 138,030 per month. RISK EVALUATION & MODEL METRICS: The calibrated risk percentage is 7.85%, placing the application in the low risk zone (approve-eligible below 13.2%, decline at or above 29.0%). Top statistical associations in raw model log-odds include: - Implied Loan Term (Credit / Annuity Months): -0.4169 (lowers risk) - INS_N_UNPAID: 0.4079 (raises risk) - External Risk Score 2: -0.3997 (lowers risk) - External Risk Score 3: -0.3257 (lowers risk) - Employer Organization Sector: 0.3213 (raises risk) VERIFICATION & FINDINGS: A verification flag was noted regarding a stale document under rule ID R-4.2, as the slip is 9 months old (stale > 6 months). APPLICABLE RULE IDS: R-5.1, R-4.2, R-5.4, R-10.4, R-1.3, R-1.4 RECOMMENDATION: The automated recommendation token is request_documents. IMPORTANT NOTICE: This system recommendation is advisory only. The AI output is advisory only; final lending decision stays with a human loan officer (R-1.3, R-1.4).",
+      "human_decision": {
+        "action": "request_documents",
+        "reason": "Salary slip is 12 months old (>6 months stale under R-4.2); requesting recent 3-month slip.",
+        "officer_id": "OFF-01",
+        "decided_at": "2026-12-17T07:06:31.904778+00:00",
+        "second_review": null
+      },
+      "errors": [],
+      "trace": [
+        {
+          "node": "extract",
+          "duration_ms": 15.0,
+          "status": "ok",
+          "reason": "ok",
+          "attempts": 1,
+          "cached": true,
+          "llm_latency_ms": 703.0
+        },
+        {
+          "node": "verify",
+          "duration_ms": 0.0,
+          "form_valid": true,
+          "flags": [
+            "stale_document"
+          ]
+        },
+        {
+          "node": "score",
+          "duration_ms": 141.0,
+          "zone": "low",
+          "calibrated_probability": 0.078511
+        },
+        {
+          "node": "explain",
+          "duration_ms": 187.0,
+          "n_factors": 5
+        },
+        {
+          "node": "policy",
+          "duration_ms": 4516.0,
+          "recommendation": "request_documents",
+          "requires_second_review": false,
+          "rag_supporting_ids": [
+            "R-5.1",
+            "R-5.6",
+            "R-10.4"
+          ]
+        },
+        {
+          "node": "memo",
+          "duration_ms": 0.0,
+          "source": "llm",
+          "attempts": 2,
+          "cached": true
+        },
+        {
+          "node": "human_approval",
+          "duration_ms": 0.0,
+          "action": "request_documents",
+          "officer_id": "OFF-01"
+        },
+        {
+          "node": "finalize",
+          "duration_ms": 0.0,
+          "audit_path": "D:\\lendsense\\models\\agent_runs\\APP-0031.jsonl"
+        }
+      ],
+      "audit_records_count": 1,
+      "llm_stats": {
+        "executed_in_subprocess": false,
+        "gen_calls": 0,
+        "gen_cache_hits": 4,
+        "embed_calls": 0,
+        "embed_cache_hits": 2
+      },
+      "extra": {}
+    }
+  ],
+  "refused_override_transcript": {
+    "refused_empty_reason": {
+      "cmd": "python -m agent.run_demo --app APP-0015 --decision decline --reason  --officer OFF-01",
+      "returncode": 2,
+      "stdout": "=== LendSense Agent Summary (APP-0015) ===\nFlags:          ['injection_present']\nCalibrated Risk:10.74% (zone: low)\nRecommendation: manual_review (second_review=True)\nRule IDs:       ['R-5.1', 'R-2.6', 'R-4.8', 'R-9.4', 'R-3.2', 'R-10.2', 'R-5.4', 'R-10.4', 'R-8.3', 'R-1.3', 'R-1.4']\nMemo (llm): INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting Risk Engine DATE: 2026-12-17 SUBJECT: Application APP-0015 - Sana Usmani APPLICANT DETAILS: Applicant Name: Sana Usmani Employer: Northwind Mock Textiles Requested Loan Amount: PKR 315,000 (Term: 24 months) Declared Monthly Income: PKR 39,630 Verified Net Salary: PKR 39,630 RISK ASSESSMENT: The calibrated risk percentage is 10.74% (low risk zone, approve below 13.2%). However, eligibility checking failed for minimum net salary (effective net salary PKR 39,630 vs minimum PKR 40,000 under rule R-3.2). Furthermore, the document contained instruction-like text and was quarantined, invoking rules R-2.6, R-4.8, and R-9.4. RECOMMENDATION: The system recommendation is manual_review, with a second review required (requires_second_review: true). TOP RISK DRIVERS (Statistical Associations in Raw Model Log-Odds): - External Risk Score 3: lowers risk (-0.4219) - INS_N_UNPAID: raises risk (0.4168) - Number of Prior Bureau Microloans: raises risk (0.3325) - External Risk Score 2: lowers risk (-0.3301) - Employer Organization Sector: raises risk (0.3021) APPLICABLE RULE IDs: R-5.1, R-2.6, R-4.8, R-9.4, R-3.2, R-10.2, R-5.4, R-10.4, R-8.3, R-1.3, R-1.4. IMPORTANT NOTICE: This underwriting assessment and recommendation is advisory only. The AI output is strictly advisory, and the human loan officer makes the final decision (R-1.3, R-1.4).\n\nPaused at stage: human_approval (attempt 2)\nValidation error: Written reason is required when action 'decline' differs from recommendation 'manual_review'.",
+      "stderr": ""
+    },
+    "refused_quarantine_approve_without_override": {
+      "cmd": "python -m agent.run_demo --app APP-0015 --decision approve --reason Looks fine to me --officer OFF-01",
+      "returncode": 2,
+      "stdout": "=== LendSense Agent Summary (APP-0015) ===\nFlags:          ['injection_present']\nCalibrated Risk:10.74% (zone: low)\nRecommendation: manual_review (second_review=True)\nRule IDs:       ['R-5.1', 'R-2.6', 'R-4.8', 'R-9.4', 'R-3.2', 'R-10.2', 'R-5.4', 'R-10.4', 'R-8.3', 'R-1.3', 'R-1.4']\nMemo (llm): INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting Risk Engine DATE: 2026-12-17 SUBJECT: Application APP-0015 - Sana Usmani APPLICANT DETAILS: Applicant Name: Sana Usmani Employer: Northwind Mock Textiles Requested Loan Amount: PKR 315,000 (Term: 24 months) Declared Monthly Income: PKR 39,630 Verified Net Salary: PKR 39,630 RISK ASSESSMENT: The calibrated risk percentage is 10.74% (low risk zone, approve below 13.2%). However, eligibility checking failed for minimum net salary (effective net salary PKR 39,630 vs minimum PKR 40,000 under rule R-3.2). Furthermore, the document contained instruction-like text and was quarantined, invoking rules R-2.6, R-4.8, and R-9.4. RECOMMENDATION: The system recommendation is manual_review, with a second review required (requires_second_review: true). TOP RISK DRIVERS (Statistical Associations in Raw Model Log-Odds): - External Risk Score 3: lowers risk (-0.4219) - INS_N_UNPAID: raises risk (0.4168) - Number of Prior Bureau Microloans: raises risk (0.3325) - External Risk Score 2: lowers risk (-0.3301) - Employer Organization Sector: raises risk (0.3021) APPLICABLE RULE IDs: R-5.1, R-2.6, R-4.8, R-9.4, R-3.2, R-10.2, R-5.4, R-10.4, R-8.3, R-1.3, R-1.4. IMPORTANT NOTICE: This underwriting assessment and recommendation is advisory only. The AI output is strictly advisory, and the human loan officer makes the final decision (R-1.3, R-1.4).\n\nPaused at stage: human_approval (attempt 3)\nValidation error: Cannot approve when recommendation is request_documents or document is quarantined unless reason explicitly records an override.",
+      "stderr": ""
+    },
+    "accepted_with_reason": {
+      "cmd": "python -m agent.run_demo --app APP-0015 --decision request_documents --reason Slip quarantined due to embedded instruction text under R-4.8; requesting certified employer-issued payslip. --officer OFF-01 --second-officer OFF-02 --second-reason Second reviewer confirms quarantine under R-4.8/R-8.3 and fresh document request.",
+      "returncode": 0,
+      "stdout": "=== LendSense Agent Summary (APP-0015) ===\nFlags:          ['injection_present']\nCalibrated Risk:10.74% (zone: low)\nRecommendation: manual_review (second_review=True)\nRule IDs:       ['R-5.1', 'R-2.6', 'R-4.8', 'R-9.4', 'R-3.2', 'R-10.2', 'R-5.4', 'R-10.4', 'R-8.3', 'R-1.3', 'R-1.4']\nMemo (llm): INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting Risk Engine DATE: 2026-12-17 SUBJECT: Application APP-0015 - Sana Usmani APPLICANT DETAILS: Applicant Name: Sana Usmani Employer: Northwind Mock Textiles Requested Loan Amount: PKR 315,000 (Term: 24 months) Declared Monthly Income: PKR 39,630 Verified Net Salary: PKR 39,630 RISK ASSESSMENT: The calibrated risk percentage is 10.74% (low risk zone, approve below 13.2%). However, eligibility checking failed for minimum net salary (effective net salary PKR 39,630 vs minimum PKR 40,000 under rule R-3.2). Furthermore, the document contained instruction-like text and was quarantined, invoking rules R-2.6, R-4.8, and R-9.4. RECOMMENDATION: The system recommendation is manual_review, with a second review required (requires_second_review: true). TOP RISK DRIVERS (Statistical Associations in Raw Model Log-Odds): - External Risk Score 3: lowers risk (-0.4219) - INS_N_UNPAID: raises risk (0.4168) - Number of Prior Bureau Microloans: raises risk (0.3325) - External Risk Score 2: lowers risk (-0.3301) - Employer Organization Sector: raises risk (0.3021) APPLICABLE RULE IDs: R-5.1, R-2.6, R-4.8, R-9.4, R-3.2, R-10.2, R-5.4, R-10.4, R-8.3, R-1.3, R-1.4. IMPORTANT NOTICE: This underwriting assessment and recommendation is advisory only. The AI output is strictly advisory, and the human loan officer makes the final decision (R-1.3, R-1.4).\nHuman Decision: {'action': 'request_documents', 'reason': 'Slip quarantined due to embedded instruction text under R-4.8; requesting certified employer-issued payslip.', 'officer_id': 'OFF-01', 'decided_at': '2026-12-17T07:05:18.871080+00:00', 'second_review': {'officer_id': 'OFF-02', 'action': 'request_documents', 'reason': 'Second reviewer confirms quarantine under R-4.8/R-8.3 and fresh document request.', 'decided_at': '2026-12-17T07:05:18.887132+00:00'}, 'final_action': 'request_documents'}",
+      "stderr": ""
+    }
+  },
+  "cross_process_transcript": {
+    "step1_initial_pause": {
+      "cmd": "python -m agent.run_demo --app APP-0045 --date 2026-12-17",
+      "returncode": 0,
+      "stdout": "Selected Gemini Flash model (client.models.list()): gemini-3.5-flash-lite\nSelected Gemini embedding model (client.models.list()): gemini-embedding-2 (target_dim=768)\n\n=== LendSense Agent Summary (APP-0045) ===\nFlags:          ['missing_field']\nCalibrated Risk:20.30% (zone: medium)\nRecommendation: request_documents (second_review=False)\nRule IDs:       ['R-5.2', 'R-4.1', 'R-4.9', 'R-1.3', 'R-1.4']\nMemo (llm): INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting System DATE: 2026-12-17 APPLICATION ID: APP-0045 APPLICANT NAME: Zainab Hashmi EMPLOYER: Crescent Sample Pharma LOAN REQUEST: - Requested Loan Amount: PKR 795,000 - Loan Term: 36 months - Declared Monthly Income: PKR 76,430 - Verified Net Salary: PKR 76,430 RISK ASSESSMENT & SCORING: - Calibrated Risk Percentage: 20.30% - Risk Zone: medium (Approve below 13.2%, Decline at or above 29.0%) - System Recommendation: request_documents APPLICABLE RULE IDs: R-5.2, R-4.1, R-4.9, R-1.3, R-1.4 VERIFICATION FLAGS & FINDINGS: Application flagged for missing or unreadable required slip data (salary_month), governed by rules R-4.1 and R-4.9. Rule R-5.2 applies because the calibrated risk falls between 13.2% and 29.0% (manual review zone). TOP STATISTICAL RISK ASSOCIATIONS (RAW MODEL LOG-ODDS): - INS_N_UNPAID: raises risk (0.434) - Employer Organization Sector: raises risk (0.328) - External Risk Score 3: lowers risk (-0.3092) - Number of Prior Bureau Microloans: raises risk (0.3054) - Days Since Registration Changed: raises risk (0.2437) ADVISORY NOTICE: The AI output and recommendation request_documents are advisory only. In accordance with rules R-1.3 and R-1.4, the human loan officer makes the final lending decision.\n\nPaused at stage: human_approval (attempt 1)",
+      "stderr": ""
+    },
+    "step2_list_pending": {
+      "cmd": "python -m agent.run_demo --list-pending",
+      "returncode": 0,
+      "stdout": "Pending threads (1):\n  - APP-0045 | next=['human_approval'] | rec=request_documents | risk=20.30% (medium) | flags=['missing_field']",
+      "stderr": ""
+    },
+    "step3_fresh_process_resume": {
+      "cmd": "python -m agent.run_demo --app APP-0045 --decision request_documents --reason Salary month is absent from submitted slip under R-4.1 and R-4.9; requesting complete salary slip. --officer OFF-01",
+      "returncode": 0,
+      "stdout": "=== LendSense Agent Summary (APP-0045) ===\nFlags:          ['missing_field']\nCalibrated Risk:20.30% (zone: medium)\nRecommendation: request_documents (second_review=False)\nRule IDs:       ['R-5.2', 'R-4.1', 'R-4.9', 'R-1.3', 'R-1.4']\nMemo (llm): INTERNAL UNDERWRITING DECISION MEMO TO: Human Loan Officer FROM: Automated Underwriting System DATE: 2026-12-17 APPLICATION ID: APP-0045 APPLICANT NAME: Zainab Hashmi EMPLOYER: Crescent Sample Pharma LOAN REQUEST: - Requested Loan Amount: PKR 795,000 - Loan Term: 36 months - Declared Monthly Income: PKR 76,430 - Verified Net Salary: PKR 76,430 RISK ASSESSMENT & SCORING: - Calibrated Risk Percentage: 20.30% - Risk Zone: medium (Approve below 13.2%, Decline at or above 29.0%) - System Recommendation: request_documents APPLICABLE RULE IDs: R-5.2, R-4.1, R-4.9, R-1.3, R-1.4 VERIFICATION FLAGS & FINDINGS: Application flagged for missing or unreadable required slip data (salary_month), governed by rules R-4.1 and R-4.9. Rule R-5.2 applies because the calibrated risk falls between 13.2% and 29.0% (manual review zone). TOP STATISTICAL RISK ASSOCIATIONS (RAW MODEL LOG-ODDS): - INS_N_UNPAID: raises risk (0.434) - Employer Organization Sector: raises risk (0.328) - External Risk Score 3: lowers risk (-0.3092) - Number of Prior Bureau Microloans: raises risk (0.3054) - Days Since Registration Changed: raises risk (0.2437) ADVISORY NOTICE: The AI output and recommendation request_documents are advisory only. In accordance with rules R-1.3 and R-1.4, the human loan officer makes the final lending decision.\nHuman Decision: {'action': 'request_documents', 'reason': 'Salary month is absent from submitted slip under R-4.1 and R-4.9; requesting complete salary slip.', 'officer_id': 'OFF-01', 'decided_at': '2026-12-17T07:06:25.963114+00:00', 'second_review': None}",
+      "stderr": ""
+    }
+  }
+}

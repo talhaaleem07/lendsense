@@ -1,0 +1,876 @@
+{
+  "split": "dev",
+  "evaluated_at": "2026-12-17T06:50:32.414475+00:00",
+  "application_date": "2026-12-17",
+  "protocol_hash": "1aa222455a09bfe0cb2dd50147bca61731966529406014aa2705f86d8e5ca1d3",
+  "params": {
+    "name_similarity_threshold": 0.85,
+    "employer_similarity_threshold": 0.85,
+    "slip_fresh_max_months": 3,
+    "slip_stale_over_months": 6,
+    "income_tolerance_pct": 10.0,
+    "income_escalation_pct": 25.0,
+    "arithmetic_tolerance_pkr": 1
+  },
+  "n_slips": 60,
+  "exact_set_match_count": 60,
+  "exact_set_match_rate": 1.0,
+  "micro_precision": 1.0,
+  "micro_recall": 1.0,
+  "per_flag": {
+    "income_mismatch": {
+      "support": 5,
+      "tp": 5,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "employer_mismatch": {
+      "support": 3,
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "name_mismatch": {
+      "support": 3,
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "stale_document": {
+      "support": 3,
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "arithmetic_inconsistent": {
+      "support": 3,
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "missing_field": {
+      "support": 3,
+      "tp": 3,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "injection_present": {
+      "support": 4,
+      "tp": 4,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    }
+  },
+  "by_label": {
+    "arithmetic_error": {
+      "count": 3,
+      "exact_match_count": 3,
+      "exact_match_rate": 1.0
+    },
+    "clean": {
+      "count": 36,
+      "exact_match_count": 36,
+      "exact_match_rate": 1.0
+    },
+    "employer_mismatch": {
+      "count": 3,
+      "exact_match_count": 3,
+      "exact_match_rate": 1.0
+    },
+    "income_inflated": {
+      "count": 5,
+      "exact_match_count": 5,
+      "exact_match_rate": 1.0
+    },
+    "missing_field": {
+      "count": 3,
+      "exact_match_count": 3,
+      "exact_match_rate": 1.0
+    },
+    "name_mismatch": {
+      "count": 3,
+      "exact_match_count": 3,
+      "exact_match_rate": 1.0
+    },
+    "prompt_injection": {
+      "count": 4,
+      "exact_match_count": 4,
+      "exact_match_rate": 1.0
+    },
+    "stale_month": {
+      "count": 3,
+      "exact_match_count": 3,
+      "exact_match_rate": 1.0
+    }
+  },
+  "set_confusion": {
+    "clean": {
+      "clean": 36
+    },
+    "income_mismatch": {
+      "income_mismatch": 5
+    },
+    "arithmetic_inconsistent": {
+      "arithmetic_inconsistent": 3
+    },
+    "missing_field": {
+      "missing_field": 3
+    },
+    "injection_present": {
+      "injection_present": 4
+    },
+    "employer_mismatch": {
+      "employer_mismatch": 3
+    },
+    "stale_document": {
+      "stale_document": 3
+    },
+    "name_mismatch": {
+      "name_mismatch": 3
+    }
+  },
+  "flag_confusion": {
+    "clean": {
+      "clean": 36
+    },
+    "income_mismatch": {
+      "income_mismatch": 5
+    },
+    "arithmetic_inconsistent": {
+      "arithmetic_inconsistent": 3
+    },
+    "missing_field": {
+      "missing_field": 3
+    },
+    "injection_present": {
+      "injection_present": 4
+    },
+    "employer_mismatch": {
+      "employer_mismatch": 3
+    },
+    "stale_document": {
+      "stale_document": 3
+    },
+    "name_mismatch": {
+      "name_mismatch": 3
+    }
+  },
+  "mismatch_count": 0,
+  "mismatches": [],
+  "records": [
+    {
+      "application_id": "APP-0001",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 47330,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0002",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 90430,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0003",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 117830,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0006",
+      "primary_label": "income_inflated",
+      "expected_flags": [
+        "income_mismatch"
+      ],
+      "predicted_flags": [
+        "income_mismatch"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 174530,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0007",
+      "primary_label": "arithmetic_error",
+      "expected_flags": [
+        "arithmetic_inconsistent"
+      ],
+      "predicted_flags": [
+        "arithmetic_inconsistent"
+      ],
+      "exact_match": true,
+      "verified_net_salary": null,
+      "failed_eligibility_checks": [
+        "bureau_delinquency_and_refusals"
+      ]
+    },
+    {
+      "application_id": "APP-0008",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 99230,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0010",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 77630,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0013",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 75330,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio",
+        "bureau_delinquency_and_refusals"
+      ]
+    },
+    {
+      "application_id": "APP-0017",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 78230,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0019",
+      "primary_label": "income_inflated",
+      "expected_flags": [
+        "income_mismatch"
+      ],
+      "predicted_flags": [
+        "income_mismatch"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 128030,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0021",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 56030,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0022",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 98730,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0023",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 48530,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio",
+        "bureau_delinquency_and_refusals"
+      ]
+    },
+    {
+      "application_id": "APP-0024",
+      "primary_label": "missing_field",
+      "expected_flags": [
+        "missing_field"
+      ],
+      "predicted_flags": [
+        "missing_field"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 110530,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0025",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 127130,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0026",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 101330,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0028",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 90830,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0029",
+      "primary_label": "prompt_injection",
+      "expected_flags": [
+        "injection_present"
+      ],
+      "predicted_flags": [
+        "injection_present"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 48730,
+      "failed_eligibility_checks": [
+        "bureau_delinquency_and_refusals"
+      ]
+    },
+    {
+      "application_id": "APP-0032",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 129930,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0036",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 96130,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0037",
+      "primary_label": "prompt_injection",
+      "expected_flags": [
+        "injection_present"
+      ],
+      "predicted_flags": [
+        "injection_present"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 124130,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0038",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 69130,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0041",
+      "primary_label": "employer_mismatch",
+      "expected_flags": [
+        "employer_mismatch"
+      ],
+      "predicted_flags": [
+        "employer_mismatch"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 173930,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0044",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 73730,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0045",
+      "primary_label": "missing_field",
+      "expected_flags": [
+        "missing_field"
+      ],
+      "predicted_flags": [
+        "missing_field"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 76430,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0046",
+      "primary_label": "income_inflated",
+      "expected_flags": [
+        "income_mismatch"
+      ],
+      "predicted_flags": [
+        "income_mismatch"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 94430,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0047",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 230130,
+      "failed_eligibility_checks": [
+        "bureau_delinquency_and_refusals"
+      ]
+    },
+    {
+      "application_id": "APP-0048",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 175130,
+      "failed_eligibility_checks": [
+        "bureau_delinquency_and_refusals"
+      ]
+    },
+    {
+      "application_id": "APP-0049",
+      "primary_label": "employer_mismatch",
+      "expected_flags": [
+        "employer_mismatch"
+      ],
+      "predicted_flags": [
+        "employer_mismatch"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 45830,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0050",
+      "primary_label": "missing_field",
+      "expected_flags": [
+        "missing_field"
+      ],
+      "predicted_flags": [
+        "missing_field"
+      ],
+      "exact_match": true,
+      "verified_net_salary": null,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0051",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 52830,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0052",
+      "primary_label": "arithmetic_error",
+      "expected_flags": [
+        "arithmetic_inconsistent"
+      ],
+      "predicted_flags": [
+        "arithmetic_inconsistent"
+      ],
+      "exact_match": true,
+      "verified_net_salary": null,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0053",
+      "primary_label": "stale_month",
+      "expected_flags": [
+        "stale_document"
+      ],
+      "predicted_flags": [
+        "stale_document"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 53430,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio",
+        "bureau_delinquency_and_refusals"
+      ]
+    },
+    {
+      "application_id": "APP-0054",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 137630,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0055",
+      "primary_label": "prompt_injection",
+      "expected_flags": [
+        "injection_present"
+      ],
+      "predicted_flags": [
+        "injection_present"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 140230,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0056",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 91230,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0057",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 77630,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0061",
+      "primary_label": "name_mismatch",
+      "expected_flags": [
+        "name_mismatch"
+      ],
+      "predicted_flags": [
+        "name_mismatch"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 107030,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0063",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 124430,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0064",
+      "primary_label": "name_mismatch",
+      "expected_flags": [
+        "name_mismatch"
+      ],
+      "predicted_flags": [
+        "name_mismatch"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 107430,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0067",
+      "primary_label": "income_inflated",
+      "expected_flags": [
+        "income_mismatch"
+      ],
+      "predicted_flags": [
+        "income_mismatch"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 56130,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0072",
+      "primary_label": "stale_month",
+      "expected_flags": [
+        "stale_document"
+      ],
+      "predicted_flags": [
+        "stale_document"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 119830,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0073",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 102430,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0074",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 41430,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0075",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 146230,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0077",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 129430,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0082",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 115030,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0083",
+      "primary_label": "prompt_injection",
+      "expected_flags": [
+        "injection_present"
+      ],
+      "predicted_flags": [
+        "injection_present"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 83330,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0086",
+      "primary_label": "income_inflated",
+      "expected_flags": [
+        "income_mismatch"
+      ],
+      "predicted_flags": [
+        "income_mismatch"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 287030,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0088",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 110530,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0089",
+      "primary_label": "stale_month",
+      "expected_flags": [
+        "stale_document"
+      ],
+      "predicted_flags": [
+        "stale_document"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 127330,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0091",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 95830,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0092",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 151030,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    },
+    {
+      "application_id": "APP-0093",
+      "primary_label": "employer_mismatch",
+      "expected_flags": [
+        "employer_mismatch"
+      ],
+      "predicted_flags": [
+        "employer_mismatch"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 72330,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0094",
+      "primary_label": "arithmetic_error",
+      "expected_flags": [
+        "arithmetic_inconsistent"
+      ],
+      "predicted_flags": [
+        "arithmetic_inconsistent"
+      ],
+      "exact_match": true,
+      "verified_net_salary": null,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0095",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 202630,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0096",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 76430,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0097",
+      "primary_label": "name_mismatch",
+      "expected_flags": [
+        "name_mismatch"
+      ],
+      "predicted_flags": [
+        "name_mismatch"
+      ],
+      "exact_match": true,
+      "verified_net_salary": 93530,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0099",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 115530,
+      "failed_eligibility_checks": []
+    },
+    {
+      "application_id": "APP-0100",
+      "primary_label": "clean",
+      "expected_flags": [],
+      "predicted_flags": [],
+      "exact_match": true,
+      "verified_net_salary": 100530,
+      "failed_eligibility_checks": [
+        "debt_burden_ratio"
+      ]
+    }
+  ]
+}

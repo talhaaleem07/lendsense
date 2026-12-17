@@ -1,0 +1,1337 @@
+{
+  "computed_at": "2026-12-17T06:50:52.665581+00:00",
+  "n_applicants": 100,
+  "thresholds": {
+    "t_low": 0.1319832402234637,
+    "t_high": 0.2901785714285714
+  },
+  "zone_counts": {
+    "medium": 65,
+    "low": 17,
+    "high": 18
+  },
+  "probability_summary": {
+    "min": 0.038042,
+    "p25": 0.152207,
+    "median": 0.215659,
+    "mean": 0.215657,
+    "p75": 0.282448,
+    "max": 0.496635
+  },
+  "zone_by_label": {
+    "arithmetic_error": {
+      "medium": 3,
+      "high": 1,
+      "low": 1
+    },
+    "clean": {
+      "medium": 38,
+      "high": 11,
+      "low": 11
+    },
+    "employer_mismatch": {
+      "high": 1,
+      "medium": 4
+    },
+    "income_inflated": {
+      "low": 3,
+      "medium": 4,
+      "high": 1
+    },
+    "missing_field": {
+      "medium": 4,
+      "high": 1
+    },
+    "name_mismatch": {
+      "high": 2,
+      "medium": 3
+    },
+    "prompt_injection": {
+      "low": 1,
+      "medium": 6
+    },
+    "stale_month": {
+      "medium": 3,
+      "low": 1,
+      "high": 1
+    }
+  },
+  "applicants": [
+    {
+      "application_id": "APP-0001",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 310000,
+      "raw_probability": 0.26337,
+      "calibrated_probability": 0.274882,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0002",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 755000,
+      "raw_probability": 0.236928,
+      "calibrated_probability": 0.244352,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0003",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1225000,
+      "raw_probability": 0.128079,
+      "calibrated_probability": 0.136974,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0004",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 905000,
+      "raw_probability": 0.206598,
+      "calibrated_probability": 0.215659,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0005",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 610000,
+      "raw_probability": 0.124398,
+      "calibrated_probability": 0.136974,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0006",
+      "split": "dev",
+      "primary_label": "income_inflated",
+      "flags": [
+        "income_mismatch"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 1585000,
+      "raw_probability": 0.116751,
+      "calibrated_probability": 0.128692,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0007",
+      "split": "dev",
+      "primary_label": "arithmetic_error",
+      "flags": [
+        "arithmetic_inconsistent"
+      ],
+      "failed_eligibility": [
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 480000,
+      "raw_probability": 0.164481,
+      "calibrated_probability": 0.178337,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0008",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 760000,
+      "raw_probability": 0.209508,
+      "calibrated_probability": 0.215659,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0009",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 560000,
+      "raw_probability": 0.18869,
+      "calibrated_probability": 0.203035,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0010",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 785000,
+      "raw_probability": 0.366635,
+      "calibrated_probability": 0.340885,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0011",
+      "split": "eval",
+      "primary_label": "stale_month",
+      "flags": [
+        "stale_document"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1750000,
+      "raw_probability": 0.23393,
+      "calibrated_probability": 0.244352,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0012",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio",
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 1780000,
+      "raw_probability": 0.21162,
+      "calibrated_probability": 0.215659,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0013",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio",
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 695000,
+      "raw_probability": 0.475235,
+      "calibrated_probability": 0.472892,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0014",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio",
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 900000,
+      "raw_probability": 0.171494,
+      "calibrated_probability": 0.178337,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0015",
+      "split": "eval",
+      "primary_label": "prompt_injection",
+      "flags": [
+        "injection_present"
+      ],
+      "failed_eligibility": [
+        "minimum_net_salary"
+      ],
+      "requested_loan_amount": 315000,
+      "raw_probability": 0.103992,
+      "calibrated_probability": 0.107413,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0016",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 415000,
+      "raw_probability": 0.273295,
+      "calibrated_probability": 0.282448,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0017",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 650000,
+      "raw_probability": 0.233655,
+      "calibrated_probability": 0.244352,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0018",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 515000,
+      "raw_probability": 0.231354,
+      "calibrated_probability": 0.244352,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0019",
+      "split": "dev",
+      "primary_label": "income_inflated",
+      "flags": [
+        "income_mismatch"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1210000,
+      "raw_probability": 0.041491,
+      "calibrated_probability": 0.038042,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0020",
+      "split": "eval",
+      "primary_label": "name_mismatch",
+      "flags": [
+        "name_mismatch"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 620000,
+      "raw_probability": 0.48889,
+      "calibrated_probability": 0.496635,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0021",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 735000,
+      "raw_probability": 0.307226,
+      "calibrated_probability": 0.307225,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0022",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 680000,
+      "raw_probability": 0.285713,
+      "calibrated_probability": 0.282448,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0023",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio",
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 490000,
+      "raw_probability": 0.223741,
+      "calibrated_probability": 0.217021,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0024",
+      "split": "dev",
+      "primary_label": "missing_field",
+      "flags": [
+        "missing_field"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 1080000,
+      "raw_probability": 0.154606,
+      "calibrated_probability": 0.156817,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0025",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 785000,
+      "raw_probability": 0.128189,
+      "calibrated_probability": 0.136974,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0026",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1380000,
+      "raw_probability": 0.337819,
+      "calibrated_probability": 0.307225,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0027",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1650000,
+      "raw_probability": 0.064614,
+      "calibrated_probability": 0.068044,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0028",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1135000,
+      "raw_probability": 0.116676,
+      "calibrated_probability": 0.128692,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0029",
+      "split": "dev",
+      "primary_label": "prompt_injection",
+      "flags": [
+        "injection_present"
+      ],
+      "failed_eligibility": [
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 315000,
+      "raw_probability": 0.187814,
+      "calibrated_probability": 0.203035,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0030",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 420000,
+      "raw_probability": 0.130087,
+      "calibrated_probability": 0.136974,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0031",
+      "split": "eval",
+      "primary_label": "stale_month",
+      "flags": [
+        "stale_document"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1225000,
+      "raw_probability": 0.07895,
+      "calibrated_probability": 0.078511,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0032",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 890000,
+      "raw_probability": 0.252503,
+      "calibrated_probability": 0.2606,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0033",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "minimum_tenure"
+      ],
+      "requested_loan_amount": 335000,
+      "raw_probability": 0.234158,
+      "calibrated_probability": 0.244352,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0034",
+      "split": "eval",
+      "primary_label": "missing_field",
+      "flags": [
+        "missing_field"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 620000,
+      "raw_probability": 0.380814,
+      "calibrated_probability": 0.340885,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0035",
+      "split": "eval",
+      "primary_label": "arithmetic_error",
+      "flags": [
+        "arithmetic_inconsistent"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 620000,
+      "raw_probability": 0.344082,
+      "calibrated_probability": 0.307225,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0036",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1190000,
+      "raw_probability": 0.103008,
+      "calibrated_probability": 0.107413,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0037",
+      "split": "dev",
+      "primary_label": "prompt_injection",
+      "flags": [
+        "injection_present"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 1650000,
+      "raw_probability": 0.182442,
+      "calibrated_probability": 0.203035,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0038",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 685000,
+      "raw_probability": 0.263555,
+      "calibrated_probability": 0.274882,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0039",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 1300000,
+      "raw_probability": 0.321978,
+      "calibrated_probability": 0.307225,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0040",
+      "split": "eval",
+      "primary_label": "employer_mismatch",
+      "flags": [
+        "employer_mismatch"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 820000,
+      "raw_probability": 0.322363,
+      "calibrated_probability": 0.307225,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0041",
+      "split": "dev",
+      "primary_label": "employer_mismatch",
+      "flags": [
+        "employer_mismatch"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 1525000,
+      "raw_probability": 0.215791,
+      "calibrated_probability": 0.215659,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0042",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio",
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 650000,
+      "raw_probability": 0.26995,
+      "calibrated_probability": 0.282448,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0043",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 800000,
+      "raw_probability": 0.118255,
+      "calibrated_probability": 0.128692,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0044",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 680000,
+      "raw_probability": 0.071214,
+      "calibrated_probability": 0.078511,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0045",
+      "split": "dev",
+      "primary_label": "missing_field",
+      "flags": [
+        "missing_field"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 795000,
+      "raw_probability": 0.188758,
+      "calibrated_probability": 0.203035,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0046",
+      "split": "dev",
+      "primary_label": "income_inflated",
+      "flags": [
+        "income_mismatch"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 1185000,
+      "raw_probability": 0.166936,
+      "calibrated_probability": 0.178337,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0047",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 1690000,
+      "raw_probability": 0.139933,
+      "calibrated_probability": 0.156817,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0048",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 1100000,
+      "raw_probability": 0.070883,
+      "calibrated_probability": 0.078511,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0049",
+      "split": "dev",
+      "primary_label": "employer_mismatch",
+      "flags": [
+        "employer_mismatch"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 365000,
+      "raw_probability": 0.133487,
+      "calibrated_probability": 0.138378,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0050",
+      "split": "dev",
+      "primary_label": "missing_field",
+      "flags": [
+        "missing_field"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 1120000,
+      "raw_probability": 0.156977,
+      "calibrated_probability": 0.156817,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0051",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 685000,
+      "raw_probability": 0.277176,
+      "calibrated_probability": 0.282448,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0052",
+      "split": "dev",
+      "primary_label": "arithmetic_error",
+      "flags": [
+        "arithmetic_inconsistent"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 955000,
+      "raw_probability": 0.140234,
+      "calibrated_probability": 0.156817,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0053",
+      "split": "dev",
+      "primary_label": "stale_month",
+      "flags": [
+        "stale_document"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio",
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 550000,
+      "raw_probability": 0.341519,
+      "calibrated_probability": 0.307225,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0054",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 1445000,
+      "raw_probability": 0.267547,
+      "calibrated_probability": 0.282448,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0055",
+      "split": "dev",
+      "primary_label": "prompt_injection",
+      "flags": [
+        "injection_present"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1205000,
+      "raw_probability": 0.201775,
+      "calibrated_probability": 0.215659,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0056",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 955000,
+      "raw_probability": 0.125823,
+      "calibrated_probability": 0.136974,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0057",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 485000,
+      "raw_probability": 0.320269,
+      "calibrated_probability": 0.307225,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0058",
+      "split": "eval",
+      "primary_label": "income_inflated",
+      "flags": [
+        "income_mismatch"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio",
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 2980000,
+      "raw_probability": 0.154337,
+      "calibrated_probability": 0.156817,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0059",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 680000,
+      "raw_probability": 0.209408,
+      "calibrated_probability": 0.215659,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0060",
+      "split": "eval",
+      "primary_label": "income_inflated",
+      "flags": [
+        "income_mismatch"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 355000,
+      "raw_probability": 0.420146,
+      "calibrated_probability": 0.400385,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0061",
+      "split": "dev",
+      "primary_label": "name_mismatch",
+      "flags": [
+        "name_mismatch"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1410000,
+      "raw_probability": 0.204345,
+      "calibrated_probability": 0.215659,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0062",
+      "split": "eval",
+      "primary_label": "missing_field",
+      "flags": [
+        "missing_field"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 770000,
+      "raw_probability": 0.205531,
+      "calibrated_probability": 0.215659,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0063",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 1245000,
+      "raw_probability": 0.297639,
+      "calibrated_probability": 0.289474,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0064",
+      "split": "dev",
+      "primary_label": "name_mismatch",
+      "flags": [
+        "name_mismatch"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1250000,
+      "raw_probability": 0.366804,
+      "calibrated_probability": 0.340885,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0065",
+      "split": "eval",
+      "primary_label": "prompt_injection",
+      "flags": [
+        "injection_present"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 420000,
+      "raw_probability": 0.130443,
+      "calibrated_probability": 0.136974,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0066",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1845000,
+      "raw_probability": 0.407388,
+      "calibrated_probability": 0.400385,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0067",
+      "split": "dev",
+      "primary_label": "income_inflated",
+      "flags": [
+        "income_mismatch"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 820000,
+      "raw_probability": 0.074932,
+      "calibrated_probability": 0.078511,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0068",
+      "split": "eval",
+      "primary_label": "income_inflated",
+      "flags": [
+        "income_mismatch"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 725000,
+      "raw_probability": 0.189148,
+      "calibrated_probability": 0.203035,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0069",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 2185000,
+      "raw_probability": 0.087786,
+      "calibrated_probability": 0.094873,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0070",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 420000,
+      "raw_probability": 0.180864,
+      "calibrated_probability": 0.203035,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0071",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1115000,
+      "raw_probability": 0.0814,
+      "calibrated_probability": 0.089083,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0072",
+      "split": "dev",
+      "primary_label": "stale_month",
+      "flags": [
+        "stale_document"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1210000,
+      "raw_probability": 0.128882,
+      "calibrated_probability": 0.136974,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0073",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 1270000,
+      "raw_probability": 0.262562,
+      "calibrated_probability": 0.274882,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0074",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 375000,
+      "raw_probability": 0.185666,
+      "calibrated_probability": 0.203035,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0075",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1225000,
+      "raw_probability": 0.253412,
+      "calibrated_probability": 0.2606,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0076",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1815000,
+      "raw_probability": 0.181572,
+      "calibrated_probability": 0.203035,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0077",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 685000,
+      "raw_probability": 0.098298,
+      "calibrated_probability": 0.104807,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0078",
+      "split": "eval",
+      "primary_label": "arithmetic_error",
+      "flags": [
+        "arithmetic_inconsistent"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1405000,
+      "raw_probability": 0.102508,
+      "calibrated_probability": 0.107413,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0079",
+      "split": "eval",
+      "primary_label": "employer_mismatch",
+      "flags": [
+        "employer_mismatch"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 945000,
+      "raw_probability": 0.220985,
+      "calibrated_probability": 0.215659,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0080",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 385000,
+      "raw_probability": 0.155201,
+      "calibrated_probability": 0.156817,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0081",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1190000,
+      "raw_probability": 0.219786,
+      "calibrated_probability": 0.215659,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0082",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 715000,
+      "raw_probability": 0.117259,
+      "calibrated_probability": 0.128692,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0083",
+      "split": "dev",
+      "primary_label": "prompt_injection",
+      "flags": [
+        "injection_present"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1105000,
+      "raw_probability": 0.267779,
+      "calibrated_probability": 0.282448,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0084",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 2330000,
+      "raw_probability": 0.332241,
+      "calibrated_probability": 0.307225,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0085",
+      "split": "eval",
+      "primary_label": "prompt_injection",
+      "flags": [
+        "injection_present"
+      ],
+      "failed_eligibility": [
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 485000,
+      "raw_probability": 0.195017,
+      "calibrated_probability": 0.203035,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0086",
+      "split": "dev",
+      "primary_label": "income_inflated",
+      "flags": [
+        "income_mismatch"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 4855000,
+      "raw_probability": 0.148975,
+      "calibrated_probability": 0.156817,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0087",
+      "split": "eval",
+      "primary_label": "name_mismatch",
+      "flags": [
+        "name_mismatch"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 1125000,
+      "raw_probability": 0.149702,
+      "calibrated_probability": 0.156817,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0088",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 475000,
+      "raw_probability": 0.31571,
+      "calibrated_probability": 0.307225,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0089",
+      "split": "dev",
+      "primary_label": "stale_month",
+      "flags": [
+        "stale_document"
+      ],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 1565000,
+      "raw_probability": 0.279225,
+      "calibrated_probability": 0.282448,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0090",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio",
+        "bureau_delinquency_and_refusals"
+      ],
+      "requested_loan_amount": 865000,
+      "raw_probability": 0.103929,
+      "calibrated_probability": 0.107413,
+      "zone": "low"
+    },
+    {
+      "application_id": "APP-0091",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 845000,
+      "raw_probability": 0.139965,
+      "calibrated_probability": 0.156817,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0092",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 2080000,
+      "raw_probability": 0.258931,
+      "calibrated_probability": 0.2606,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0093",
+      "split": "dev",
+      "primary_label": "employer_mismatch",
+      "flags": [
+        "employer_mismatch"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 340000,
+      "raw_probability": 0.264958,
+      "calibrated_probability": 0.282448,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0094",
+      "split": "dev",
+      "primary_label": "arithmetic_error",
+      "flags": [
+        "arithmetic_inconsistent"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 790000,
+      "raw_probability": 0.17973,
+      "calibrated_probability": 0.203035,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0095",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 930000,
+      "raw_probability": 0.248213,
+      "calibrated_probability": 0.2606,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0096",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 675000,
+      "raw_probability": 0.335477,
+      "calibrated_probability": 0.307225,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0097",
+      "split": "dev",
+      "primary_label": "name_mismatch",
+      "flags": [
+        "name_mismatch"
+      ],
+      "failed_eligibility": [],
+      "requested_loan_amount": 545000,
+      "raw_probability": 0.171454,
+      "calibrated_probability": 0.178337,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0098",
+      "split": "eval",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1320000,
+      "raw_probability": 0.202342,
+      "calibrated_probability": 0.215659,
+      "zone": "medium"
+    },
+    {
+      "application_id": "APP-0099",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [],
+      "requested_loan_amount": 1510000,
+      "raw_probability": 0.340484,
+      "calibrated_probability": 0.307225,
+      "zone": "high"
+    },
+    {
+      "application_id": "APP-0100",
+      "split": "dev",
+      "primary_label": "clean",
+      "flags": [],
+      "failed_eligibility": [
+        "debt_burden_ratio"
+      ],
+      "requested_loan_amount": 800000,
+      "raw_probability": 0.24808,
+      "calibrated_probability": 0.2606,
+      "zone": "medium"
+    }
+  ]
+}
