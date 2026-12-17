@@ -90,3 +90,14 @@ Executed directly against Neon `policy_rules` (`k = 3`, `6` live `RETRIEVAL_QUER
 2. **Authoring source:** Rule wording was drafted by the project author with AI assistance rather than domain credit-policy legal counsel.
 3. **Small corpus size:** `56` short rules (`3,256` words) across `11` sections; dense similarity margins between top candidates can be tight or miss paraphrased queries (as seen on Query 3).
 4. **Retrieval quality not yet evaluated:** Only a 6-query smoke test ran on Day 15; systematic 30-question recall/MRR evaluation, hybrid keyword/tag filtering, and reranking are deferred to Day 16.
+
+## 6. Policy `v1.1` Controlled Amendment (Day 18b — `R-4.2` Clarification)
+
+- **Scope & Date (`2026-12-17`):** Incremented `Policy Version` from `v1.0` to `v1.1` with Change Log note and clarified **only rule `R-4.2`** body (`76` words; kept rule ID `R-4.2`, tags `verification`, `stale_document`, numbers `3` and `6`, and `2026-12-17` reference-date example; all other `55` rules unchanged).
+- **Clarification Applied:** Explicitly states that slips outside the `3`-calendar-month window fail freshness verification and require requesting a current slip, slips older than `6` calendar months are additionally recorded as stale, and either case requires at least manual review and cannot receive an approval recommendation.
+- **Validation & PDF Export:** `python -m src.policy_docs --export-pdf --validate` passed `8/8` checks (`56` rules, `3,317` total words, `7` extractable PDF pages).
+- **Hashes Before (`v1.0`) vs. After (`v1.1`):**
+  - `policy/lending_policy.md`: `d362ef874e04a39f87bfc544fd9290ee5f124466c9789aad8d15fae39276a2f8` -> `4f179d8f351fcb5d76f1dcfcafe31fc60712f36040f67443c0155f6b34ab7d2d`
+  - `policy/lending_policy.pdf`: `a2dc1ef7c0cbbde3e0f8f40eeb1b2051f81d67516dcaec3c0fc74e26367f9355` -> `f35b1228c0c63b1f10e983e671778e7dc946404232edb481e4ee51e584ea499e`
+  - `R-4.2` DB `content_hash`: `0d39d9eab251775a2fc1821f6274a6b1104ee8e87728e60d4faaabd55dfa688c` -> `462715deb9b76ee71a68206c5ed2b70102e0894698fe9aff04db208588effbc2`
+- **Incremental Re-Ingest (`python -m src.policy_store --ingest`):** `total=56`, **`re_embedded=1`** (`R-4.2` only), **`unchanged=55`**, **`deleted=0`** (`gemini-embedding-2`, `768` dims, `1` live embedding batch call). All `56` table rows and HNSW/btree indexes verified via `--stats`.

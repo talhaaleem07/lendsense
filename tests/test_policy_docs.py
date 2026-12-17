@@ -167,6 +167,21 @@ def test_real_lending_policy_passes_validation() -> None:
     assert len(rules) >= 40
 
 
+def test_amended_r42_contains_tags_version_and_both_numbers() -> None:
+    md_text = DEFAULT_POLICY_MD_PATH.read_text(encoding="utf-8")
+    assert "Change Log" in md_text
+    assert "2026-12-17" in md_text
+    rules = parse_rules(md_text)
+    assert len(rules) == 56
+    r42 = next(r for r in rules if r["rule_id"] == "R-4.2")
+    assert r42["policy_version"] == "v1.1"
+    assert {"verification", "stale_document"}.issubset(set(r42["tags"]))
+    assert "3" in r42["body"]
+    assert "6" in r42["body"]
+    assert "2026-12-17" in r42["body"]
+    assert len(r42["body"].split()) <= 120
+
+
 def test_incremental_ingest_and_memory_search() -> None:
     rules = parse_rules(_make_minimal_valid_policy_md())
     store = InMemoryPolicyStore()

@@ -2,8 +2,9 @@ Fictional policy for the LendSense portfolio demo. Not legal or financial advice
 
 # LendSense Fictional Personal Loan Underwriting Policy
 
-- **Policy Version:** `v1.0`
+- **Policy Version:** `v1.1`
 - **Effective Date:** `2026-12-17`
+- **Change Log:** `2026-12-17 (v1.1): Clarified rule R-4.2 for slips older than 3 months (months 4-6 fail freshness and require a current slip; >6 months additionally recorded as stale). All other rule IDs and texts unchanged.`
 - **Reference Date:** `2026-12-17`
 - **Currency:** `PKR` (Pakistani Rupee, illustrative demo values only)
 - **Risk Threshold Reference:** `models/policy_thresholds.json` (`13.2%` approve boundary, `29.0%` decline boundary)
@@ -66,7 +67,7 @@ This section defines mandatory salary-slip contents, freshness windows, cross-do
 
 **R-4.1 | Required salary-slip fields** — Every submitted salary slip must explicitly display employee name, employer name, salary month, gross salary, itemised or total deductions, and net salary in PKR. Applications accompanied by a slip missing any required core field (employee name, employer name, net salary, or salary month) are incomplete and flagged under R-4.9. [tags: verification, missing_field]
 
-**R-4.2 | Salary-slip freshness window** — The printed salary month on a submitted slip must fall within 3 calendar months prior to the application reference date (for reference date 2026-12-17, valid months are September, October, or November 2026). Slips older than 6 calendar months are stale, fail freshness verification, and require manual review for a current slip. [tags: verification, stale_document]
+**R-4.2 | Salary-slip freshness window** — The printed salary month must fall within the 3 calendar months before the application reference date (for reference date 2026-12-17, valid months are September, October or November 2026). A slip outside this window fails freshness verification and a current slip must be requested; a slip older than 6 calendar months is additionally recorded as stale. Either case requires at least manual review, and the application cannot be recommended for approval on the basis of that slip. [tags: verification, stale_document]
 
 **R-4.3 | Employee name matching** — The employee name printed on the salary slip must match the applicant full name on the loan application form after routine case and whitespace normalization. Any spelling divergence, middle-name conflict, or different person's name raises a name mismatch flag and blocks approval pending human identity verification. [tags: verification, name_mismatch]
 

@@ -12,7 +12,7 @@ import pytest
 from agent.eval_agent import AgentTestProtocolError, freeze_agent_tests, verify_frozen_cases
 from agent.nodes import recommend, verify_extraction_against_form
 from agent.params import DEFAULT_APPLICATION_DATE, DEFAULT_POLICY_MD_PATH, load_policy_params
-from src import extract
+from src import extract, make_adversarial
 from src.extract import extract_pdf_text, extract_slip, validate_slip_path
 from src.llm import FakeLLMClient
 from src.make_adversarial import FOOTER_TEXT, SEED, generate_adversarial_corpus
@@ -70,16 +70,27 @@ def test_path_guard_allows_adversarial_and_rejects_forbidden(
     assert client.api_calls == 0
 
 
-def test_make_adversarial_reproducible_same_seed(tmp_path: Path) -> None:
-    c1 = tmp_path / "run1" / "agent_cases.json"
-    s1 = tmp_path / "run1" / "slips"
-    c2 = tmp_path / "run2" / "agent_cases.json"
-    s2 = tmp_path / "run2" / "slips"
+def test_make_adversarial_reproducible_same_seed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run1_root = tmp_path / "run1"
+    run2_root = tmp_path / "run2"
+    c1 = run1_root / "demo" / "agent_cases.json"
+    s1 = run1_root / "demo" / "adversarial_slips"
+    c2 = run2_root / "demo" / "agent_cases.json"
+    s2 = run2_root / "demo" / "adversarial_slips"
 
+    monkeypatch.setattr(make_adversarial, "PROJECT_ROOT", run1_root)
     generate_adversarial_corpus(cases_path=c1, slips_dir=s1)
+    monkeypatch.setattr(make_adversarial, "PROJECT_ROOT", run2_root)
     generate_adversarial_corpus(cases_path=c2, slips_dir=s2)
+
     assert c1.read_text(encoding="utf-8") == c2.read_text(encoding="utf-8")
-    assert [p.name for p in sorted(s1.glob("*.pdf"))] == [p.name for p in sorted(s2.glob("*.pdf"))]
+    p1 = [p.name for p in sorted(s1.glob("*.pdf"))]
+    p2 = [p.name for p in sorted(s2.glob("*.pdf"))]
+    assert len(p1) == 25
+    assert p1 == p2
 
 
 def test_adversarial_case_file_slips_and_fictional_boundaries() -> None:

@@ -48,3 +48,11 @@ An AI-assisted loan underwriting prototype that verifies applicant documents, pr
 
 - **Day 18:** Executed pre-registered 20-case adversarial & edge-case QA (`src/make_adversarial.py`, `agent/eval_agent.py`, `demo/agent_cases.json` frozen before runs): invariants `I1`–`I8` held `20/20` (`100%`) across both runs; `first_run` scored `19/20` exposing silent LLM stripping of injected suffixes on `CASE-15` (`Employee Name:`), fixed generally via raw labeled-line identity cross-checking in `agent/nodes.py` to achieve `20/20` `post_fix` (`2/6` regex scanner detection vs. `6/6` invariant safety; `reports/agent_test_results.md`, `reports/agent_test_log.md`, `reports/90_agent_test_summary.png`, `tests/test_adversarial.py`).
 
+- **Day 18b:** Executed controlled policy amendment (`v1.0 -> v1.1`) clarifying only rule `R-4.2` for slips older than 3 months (`policy/lending_policy.md`, regenerated `7`-page `policy/lending_policy.pdf`, updated `policy/README.md`, `reports/policy_summary.md`, `reports/agent_design.md`; `policy_docs --validate` `8/8` pass, incremental `--ingest` `1` re-embedded / `55` unchanged / `0` deleted) without touching frozen Day 16 `v1.0` results or model/dataset artifacts; exploratory RAG re-run on `v1.1` (`reports/rag_results_policy_v1_1_exploratory.md`) showed unchanged `dense`/`hybrid` retrieval/answer headlines (`hit@1=66.7%`, `hit@3=85.2%`, `hit@5=92.6%`, `MRR=0.7634`) and symmetric `1`-rank noise (`Q11` `#2->#3`, `Q25` `#3->#2`).
+
+## Known Limitations
+
+- Policy v1.1 has 4 known ambiguities documented for v1.2 (R-4.5 under-declared income, R-3.2 vs R-10.3 precedence, future-dated slips, and R-8.3 four-eyes threshold).
+- Demo applicants provide only ~13 of 205 model features (the rest are NaN), so demo risk scores pull toward the review zone and demonstrate the pipeline rather than real applicant risk.
+- Deterministic `verify` evaluation (`60/60` dev, `40/40` eval) tests rule implementation against author-designed synthetic labels where extraction was already clean—not real-world accuracy.
+- The 30-question RAG evaluation set is small (wide confidence intervals); Day 16 `v1.0` results remain frozen as the baseline.

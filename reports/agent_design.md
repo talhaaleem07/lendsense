@@ -71,14 +71,13 @@ Every numeric underwriting rule is centralized in `PolicyParams` (`agent/params.
 | `four_eyes_decline_amount_pkr` | `PKR 1,500,000` | `R-8.3` |
 | `name_similarity_threshold` / `employer_similarity_threshold` | `0.85` / `0.85` | Code heuristic (`dev`-tuned) |
 
-### Known Policy Issue (`R-4.2` Ambiguity & Amendment Note)
-- **Observation:** Rule `R-4.2` requires salary slips to be within `3` calendar months before `application_date` and also defines slips older than `6` months as stale, without explicitly stating the disposition of slips `4–6` months old. Meanwhile, Day 13 synthetic labels generate clean slips at `1–3` months old and `stale_month` slips at `7–14` months old (no `4–6` month demo slips exist).
-- **Implemented Conservative Reading (Frozen `v1.0` unchanged):**
+### Known Policy Issue (`R-4.2` Ambiguity — Resolved in Policy `v1.1`, Day 18b)
+- **Original Observation (`v1.0`):** Rule `R-4.2` required salary slips within `3` calendar months before `application_date` and defined slips older than `6` months as stale, leaving months `4–6` unstated while Day 13 generated only `1–3` month clean slips and `7–14` month stale slips.
+- **Resolution in Policy `v1.1` (`2026-12-17`):** `R-4.2` was amended cleanly (retaining rule ID `R-4.2`, tags, and `3`/`6` cutoffs) to codify that any slip outside the `3`-month window fails freshness verification, requires a current slip and at least manual review, and cannot support approval, while slips older than `6` months are additionally marked stale — matching the agent's pre-existing conservative implementation identically:
   - `months_old in 0..3`: fresh (no flag)
   - `months_old in 4..6`: raise `stale_document` (`R-4.2`, severity `outside_3_month_window`) -> at least `request_documents` / `manual_review`, never `approve_eligible`
   - `months_old > 6`: raise `stale_document` (`R-4.2`, severity `stale_over_6_months`) -> `request_documents`
   - `months_old < 0`: raise `stale_document` (`R-4.2`, severity `future_dated`) -> `request_documents`
-- **Recommended Amendment (`v1.1`):** Explicitly codify `4–6` months old as "document refresh required (`request_documents`)" in `R-4.2` so policy text has zero unaddressed gap.
 
 ## 6. Credit Model Feature Mapping (`DEMO_TO_MODEL_FEATURE_MAP`) & Limitation
 
