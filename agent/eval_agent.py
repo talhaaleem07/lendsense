@@ -19,20 +19,24 @@ from dotenv import dotenv_values
 from langgraph.types import Command
 
 from agent.graph import build_agent_graph, open_sqlite_checkpointer
+from agent.inference import (
+    DEFAULT_FINAL_META_PATH,
+    apply_policy,
+    load_categories,
+    load_policy_thresholds,
+    risk_band,
+)
 from agent.memo import validate_memo_text
 from agent.nodes import AgentRuntime, build_model_feature_row
 from agent.params import load_policy_params
-from src.final_model import DEFAULT_FINAL_META_PATH
 from src.llm import (
     DEFAULT_CACHE_DIR,
     FakeLLMClient,
     GeminiClient,
     TransientAPIError,
 )
-from src.policy import apply_policy, load_policy_thresholds, risk_band
 from src.policy_docs import DEFAULT_POLICY_MD_PATH, parse_rules
 from src.policy_store import GeminiEmbeddingClient, PostgresPolicyStore
-from src.xgb_cv import load_categories
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CASES_PATH = PROJECT_ROOT / "demo" / "agent_cases.json"

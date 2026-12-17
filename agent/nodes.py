@@ -27,7 +27,19 @@ from agent.params import (
     compute_months_old,
     load_policy_params,
 )
-from src.explain import ADDITIVITY_ATOL, explain_applicant
+from agent.inference import (
+    ADDITIVITY_ATOL,
+    DEFAULT_CATEGORIES_OUT_PATH,
+    DEFAULT_FINAL_META_PATH,
+    DEFAULT_XGB_FINAL_PATH,
+    apply_categories,
+    apply_policy,
+    explain_applicant,
+    load_categories,
+    load_policy_thresholds,
+    risk_band,
+    verify_no_dropped_cols,
+)
 from src.extract import (
     ExtractionResult,
     SalarySlipExtraction,
@@ -36,13 +48,10 @@ from src.extract import (
     validate_slip_path,
 )
 from src.features import add_ratios
-from src.final_model import DEFAULT_FINAL_META_PATH, DEFAULT_XGB_FINAL_PATH, verify_no_dropped_cols
 from src.llm import DEFAULT_CACHE_DIR, GeminiAuthError, GeminiClient, LLMClient
-from src.policy import apply_policy, load_policy_thresholds, risk_band
 from src.policy_docs import parse_rules
 from src.policy_store import EmbeddingClient, GeminiEmbeddingClient, PolicyVectorStore, PostgresPolicyStore
 from src.rag import TfidfPolicyIndex, answer_policy_question, retrieve
-from src.xgb_cv import DEFAULT_CATEGORIES_OUT_PATH, apply_categories, load_categories
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CALIBRATOR_PATH = PROJECT_ROOT / "models" / "calibrator_isotonic.joblib"

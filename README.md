@@ -50,9 +50,31 @@ An AI-assisted loan underwriting prototype that verifies applicant documents, pr
 
 - **Day 18b:** Executed controlled policy amendment (`v1.0 -> v1.1`) clarifying only rule `R-4.2` for slips older than 3 months (`policy/lending_policy.md`, regenerated `7`-page `policy/lending_policy.pdf`, updated `policy/README.md`, `reports/policy_summary.md`, `reports/agent_design.md`; `policy_docs --validate` `8/8` pass, incremental `--ingest` `1` re-embedded / `55` unchanged / `0` deleted) without touching frozen Day 16 `v1.0` results or model/dataset artifacts; exploratory RAG re-run on `v1.1` (`reports/rag_results_policy_v1_1_exploratory.md`) showed unchanged `dense`/`hybrid` retrieval/answer headlines (`hit@1=66.7%`, `hit@3=85.2%`, `hit@5=92.6%`, `MRR=0.7634`) and symmetric `1`-rank noise (`Q11` `#2->#3`, `Q25` `#3->#2`).
 
+- **Phase 3 Audit:** Executed 32-check Phase 3 gate audit (`src/audit_phase3.py`, `reports/phase3_audit.md`, `reports/claims_ledger_phase3.md`; offline LLM cache + read-only Neon `SELECT`s only) — **GO FOR PHASE 4 (WITH DAY 19 DECISIONS NOTED)** (`30 PASS`, `2 WARN`, `0 FAIL`: recomputed Day 13–18b metrics matched saved JSONs/docs, decoupled `agent/inference.py` reduced cold peak RSS from `513.9 MB` to `~291 MB` with training packages blocked, pinned `requirements.txt` / `requirements-api.txt` / `.env.example`, `159 passed, 1 skipped` offline pytest, flagged Neon connection pooling `~2.2–2.8s -> ~0.10–0.14s` and `api_uploads/` `.gitignore` / `UPLOAD_DIR` decisions for Day 19).
+
 ## Known Limitations
 
-- Policy v1.1 has 4 known ambiguities documented for v1.2 (R-4.5 under-declared income, R-3.2 vs R-10.3 precedence, future-dated slips, and R-8.3 four-eyes threshold).
-- Demo applicants provide only ~13 of 205 model features (the rest are NaN), so demo risk scores pull toward the review zone and demonstrate the pipeline rather than real applicant risk.
+- Clean digital synthetic salary-slip PDFs (`100` Day 13 slips) represent an upper bound for extraction (`100.00%`); scanned documents, noisy OCR, tilted phone photos, and handwritten slips remain untested.
+- Prompt-injection regex defense fired on `7/7` Day 13 templates (`0/93` FP) and only `2/6` new adversarial evasions (`0/20` FP); it is a defense-in-depth heuristic while safety depends on schema isolation and human review invariants.
 - Deterministic `verify` evaluation (`60/60` dev, `40/40` eval) tests rule implementation against author-designed synthetic labels where extraction was already clean—not real-world accuracy.
-- The 30-question RAG evaluation set is small (wide confidence intervals); Day 16 `v1.0` results remain frozen as the baseline.
+- Demo applicants provide only `~13` of `205` model features (the rest are `NaN`), so demo risk scores (`17` low, `65` medium, `18` high) pull toward the review zone and demonstrate the pipeline rather than real applicant risk.
+- The `30`-question RAG evaluation set (`27` in-scope, `5` multi-rule, `4` Roman Urdu) carries wide Wilson confidence intervals (`66.7%` hybrid Hit@1 [`47.8%`, `81.4%`]); `hybrid` vs. `dense` deltas are within small-sample noise, and Day 16 `v1.0` results remain frozen as the official baseline.
+- Fictional policy `v1.1` retains `4` documented ambiguities for future `v1.2` resolution (`R-4.5` under-declared income asymmetry, `R-3.2` vs. `R-10.3` escalation precedence, implicit `months_old < 0` future-dated slip text, and strict `>` vs. `>=` boundary in `R-8.3`).
+- Adversarial QA (`19/20` first run, `20/20` post-fix) rests on `20` author-written test scenarios on a single free-tier Gemini model (`gemini-3.5-flash-lite`) and proves zero formal security guarantee.
+- Operational serving uses free-tier Gemini API rate limits/quotas and a single-process SQLite checkpointer (`models/agent_checkpoints.sqlite`), requiring `PostgresSaver` (or strict single-worker serialization) and `psycopg` connection pooling before multi-worker production scaling.
+- LendSense is not validated for real-world credit underwriting and must not be used to approve, price, or decline actual loans.
+
+## How to Reproduce Phase 3
+
+```powershell
+# 1. Offline verification (no Gemini API key or Neon database required)
+.\.venv\Scripts\python.exe -m src.make_slips
+.\.venv\Scripts\python.exe -m src.policy_docs --validate
+.\.venv\Scripts\python.exe -m agent.eval_verify --split dev
+.\.venv\Scripts\python.exe -m pytest tests/ -q
+
+# 2. Online / Neon + cached audit checks (requires .env with GEMINI_API_KEY and DATABASE_URL)
+.\.venv\Scripts\python.exe -m src.audit_phase3
+```
+
+Note: Frozen Day 14 extraction (`models/.extraction_eval_done`), Day 16 official `v1.0` RAG (`reports/rag_results.json`), Day 17 verify (`models/.verify_eval_done`), and Day 18 adversarial QA locks (`models/.agent_tests_frozen`) must not be re-run without clearing explicit audit locks; `audit_phase3.py` replays cached embeddings and saved results without spending LLM quota.
