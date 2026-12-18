@@ -9,6 +9,8 @@ from typing import Any, Literal
 
 from dotenv import load_dotenv
 
+from api.migrations_runner import validate_schema_name
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_PATH = PROJECT_ROOT / ".env"
 
@@ -93,11 +95,13 @@ def _resolve_path(raw: Any, default: Path) -> Path:
 
 @dataclass(frozen=True)
 class Settings:
-    """Validated runtime settings for the Day 19 FastAPI service."""
+    """Validated runtime settings for the Day 20 FastAPI service."""
 
     demo_mode: bool = True
     upload_dir: Path = (PROJECT_ROOT / "api_uploads").resolve()
-    checkpoint_backend: Literal["sqlite", "postgres"] = "sqlite"
+    db_schema: str = "app"
+    repository_backend: Literal["postgres", "sqlite", "memory"] = "sqlite"
+    checkpoint_backend: Literal["postgres", "sqlite", "memory"] = "sqlite"
     checkpoint_db_path: Path = (PROJECT_ROOT / "models" / "agent_checkpoints.sqlite").resolve()
     api_db_path: Path = (PROJECT_ROOT / "models" / "api.sqlite").resolve()
     audit_dir: Path = (PROJECT_ROOT / "models" / "agent_runs").resolve()
@@ -118,29 +122,48 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8000
     web_concurrency: int = 1
+    jwt_secret: str = ""
+    jwt_ttl_minutes: int = 30
+    trust_proxy: bool = False
+    rate_limit_login_per_min: int = 5
+    rate_limit_unauth_per_min: int = 30
+    rate_limit_auth_per_min: int = 120
+    rate_limit_score_per_min: int = 6
+    rate_limit_upload_per_min: int = 10
+    account_lockout_max_failures: int = 5
+    account_lockout_minutes: int = 15
 
     def __repr__(self) -> str:
         return (
-            f"Settings(demo_mode={self.demo_mode}, checkpoint_backend={self.checkpoint_backend!r}, "
-            f"docs_enabled={self.docs_enabled}, max_concurrent_scoring={self.max_concurrent_scoring}, "
-            f"allow_degraded={self.allow_degraded})"
+            f"Settings(demo_mode={self.demo_mode}, db_schema={self.db_schema!r}, "
+            f"repository_backend={self.repository_backend!r}, "
+            f"checkpoint_backend={self.checkpoint_backend!r}, "
+            f"docs_enabled={self.docs_enabled}, allow_degraded={self.allow_degraded})"
         )
 
     __str__ = __repr__
 
 
 def validate_startup_config(settings: Settings) -> Settings:
-    """Validate configuration invariants and fail fast on unsafe or unsupported settings."""
-    backend = str(settings.checkpoint_backend).strip().lower()
-    if backend == "postgres":
-        raise NotImplementedError(
-            "CHECKPOINT_BACKEND='postgres' is reserved for Day 20 and is not implemented yet. "
-            "Use CHECKPOINT_BACKEND=sqlite and run with --workers 1."
+    """Validate configuration invariants and fail fast on missing secrets or unsafe settings."""
+    validate_schema_name(settings.db_schema)
+
+    if len(settings.jwt_secret.strip()) < 32:
+        raise ValueError(
+            "JWT_SECRET must be set and at least 32 characters long before starting the API."
         )
-    if backend != "sqlite":
+    if settings.jwt_ttl_minutes < 1:
+        raise ValueError("JWT_TTL_MINUTES must be >= 1.")
+
+    repo_backend = str(settings.repository_backend).strip().lower()
+    if repo_backend not in ("postgres", "sqlite", "memory"):
+        raise ValueError(f"Unsupported REPOSITORY_BACKEND: {settings.repository_backend!r}")
+
+    cp_backend = str(settings.checkpoint_backend).strip().lower()
+    if cp_backend not in ("postgres", "sqlite", "memory"):
         raise ValueError(f"Unsupported CHECKPOINT_BACKEND: {settings.checkpoint_backend!r}")
 
-    if settings.web_concurrency > 1:
+    if cp_backend == "sqlite" and settings.web_concurrency > 1:
         raise RuntimeError(
             f"CHECKPOINT_BACKEND='sqlite' is only safe in a single worker process "
             f"(detected workers={settings.web_concurrency}). Run with --workers 1 and keep "
@@ -179,6 +202,15 @@ def validate_startup_config(settings: Settings) -> Settings:
         raise ValueError("SCORE_TIMEOUT_SECONDS must be > 0.")
     if settings.log_level.upper() not in _VALID_LOG_LEVELS:
         raise ValueError(f"Invalid LOG_LEVEL: {settings.log_level!r}")
+    for rl_name, rl_val in (
+        ("RATE_LIMIT_LOGIN_PER_MIN", settings.rate_limit_login_per_min),
+        ("RATE_LIMIT_UNAUTH_PER_MIN", settings.rate_limit_unauth_per_min),
+        ("RATE_LIMIT_AUTH_PER_MIN", settings.rate_limit_auth_per_min),
+        ("RATE_LIMIT_SCORE_PER_MIN", settings.rate_limit_score_per_min),
+        ("RATE_LIMIT_UPLOAD_PER_MIN", settings.rate_limit_upload_per_min),
+    ):
+        if rl_val < 1:
+            raise ValueError(f"{rl_name} must be >= 1.")
     return settings
 
 
@@ -197,6 +229,8 @@ def load_settings(
     def _get(key: str, default: Any = None) -> Any:
         if key in ov:
             return ov[key]
+        if not load_env:
+            return default
         return os.getenv(key, default)
 
     web_workers = _parse_int(_get("WEB_CONCURRENCY"), name="WEB_CONCURRENCY", default=1, min_value=1)
@@ -205,12 +239,20 @@ def load_settings(
     if "web_concurrency" in ov:
         effective_workers = _parse_int(ov["web_concurrency"], name="web_concurrency", default=1, min_value=1)
 
-    backend_raw = str(_get("CHECKPOINT_BACKEND", "sqlite")).strip().lower() or "sqlite"
+    has_db_url = bool(os.getenv("DATABASE_URL", "").strip()) if load_env else False
+    default_backend = "postgres" if has_db_url else "sqlite"
+
+    repo_backend_raw = str(_get("REPOSITORY_BACKEND") or default_backend).strip().lower()
+    cp_backend_raw = str(_get("CHECKPOINT_BACKEND") or default_backend).strip().lower()
+    db_schema_raw = str(_get("DB_SCHEMA") or "app").strip()
+    jwt_secret_raw = str(_get("JWT_SECRET") or "")
 
     settings = Settings(
         demo_mode=_parse_bool(_get("DEMO_MODE"), name="DEMO_MODE", default=True),
         upload_dir=_resolve_path(_get("UPLOAD_DIR"), PROJECT_ROOT / "api_uploads"),
-        checkpoint_backend=backend_raw,  # type: ignore[arg-type]
+        db_schema=db_schema_raw,
+        repository_backend=repo_backend_raw,  # type: ignore[arg-type]
+        checkpoint_backend=cp_backend_raw,  # type: ignore[arg-type]
         checkpoint_db_path=_resolve_path(
             _get("CHECKPOINT_DB_PATH"), PROJECT_ROOT / "models" / "agent_checkpoints.sqlite"
         ),
@@ -240,10 +282,30 @@ def load_settings(
         score_timeout_seconds=_parse_float(
             _get("SCORE_TIMEOUT_SECONDS"), name="SCORE_TIMEOUT_SECONDS", default=120.0, min_value=0.0
         ),
-        log_level=str(_get("LOG_LEVEL", "INFO")).strip().upper() or "INFO",
+        log_level=str(_get("LOG_LEVEL") or "INFO").strip().upper() or "INFO",
         allow_degraded=_parse_bool(_get("ALLOW_DEGRADED"), name="ALLOW_DEGRADED", default=False),
-        host=str(_get("API_HOST", "127.0.0.1")).strip() or "127.0.0.1",
+        host=str(_get("API_HOST") or "127.0.0.1").strip() or "127.0.0.1",
         port=_parse_int(_get("API_PORT"), name="API_PORT", default=8000, min_value=1),
         web_concurrency=effective_workers,
+        jwt_secret=jwt_secret_raw,
+        jwt_ttl_minutes=_parse_int(
+            _get("JWT_TTL_MINUTES"), name="JWT_TTL_MINUTES", default=30, min_value=1
+        ),
+        trust_proxy=_parse_bool(_get("TRUST_PROXY"), name="TRUST_PROXY", default=False),
+        rate_limit_login_per_min=_parse_int(
+            _get("RATE_LIMIT_LOGIN_PER_MIN"), name="RATE_LIMIT_LOGIN_PER_MIN", default=5, min_value=1
+        ),
+        rate_limit_unauth_per_min=_parse_int(
+            _get("RATE_LIMIT_UNAUTH_PER_MIN"), name="RATE_LIMIT_UNAUTH_PER_MIN", default=30, min_value=1
+        ),
+        rate_limit_auth_per_min=_parse_int(
+            _get("RATE_LIMIT_AUTH_PER_MIN"), name="RATE_LIMIT_AUTH_PER_MIN", default=120, min_value=1
+        ),
+        rate_limit_score_per_min=_parse_int(
+            _get("RATE_LIMIT_SCORE_PER_MIN"), name="RATE_LIMIT_SCORE_PER_MIN", default=6, min_value=1
+        ),
+        rate_limit_upload_per_min=_parse_int(
+            _get("RATE_LIMIT_UPLOAD_PER_MIN"), name="RATE_LIMIT_UPLOAD_PER_MIN", default=10, min_value=1
+        ),
     )
     return validate_startup_config(settings)

@@ -1,4 +1,4 @@
-"""Live end-to-end smoke runner for the LendSense Day 19 FastAPI service."""
+"""Live Day 20 end-to-end smoke runner (Postgres repo & checkpointer, JWT, rate limits, durability, tamper audit)."""
 
 from __future__ import annotations
 
@@ -6,25 +6,32 @@ import io
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
-import statistics
 import subprocess
 import sys
 import tempfile
 import time
 from typing import Any
+import uuid
 
 from dotenv import load_dotenv
 import httpx
+import jwt
 import psutil
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
+from api.audit import verify_audit_chain
 from api.config import PROJECT_ROOT
-from api.db import create_neon_pool, PooledPolicyStore
-from src.policy_store import FakeEmbeddingClient, PostgresPolicyStore
+from api.db import create_app_pool
+from api.manage import create_officer_account
+from api.migrations_runner import drop_temp_schema, run_migrations
+from api.repository import PostgresRepository
+from api.security import JWT_AUDIENCE, JWT_ISSUER
+from src.policy_store import load_database_url
 
-DEFAULT_SMOKE_MD_PATH = PROJECT_ROOT / "reports" / "api_smoke.md"
+DEFAULT_SMOKE_MD_PATH = PROJECT_ROOT / "reports" / "api_smoke_day20.md"
 DEMO_APPS_PATH = PROJECT_ROOT / "demo" / "applications.json"
 DEMO_SLIPS_DIR = PROJECT_ROOT / "demo" / "slips"
 
@@ -76,72 +83,31 @@ def _record_step(
     latency_ms: float,
     note: str = "",
 ) -> None:
-    entry = {
-        "flow": flow,
-        "step": step,
-        "method": method,
-        "path": path,
-        "status": resp.status_code,
-        "request_id": resp.headers.get("x-request-id", "-"),
-        "latency_ms": round(latency_ms, 1),
-        "x_cache": resp.headers.get("x-cache"),
-        "note": note,
-    }
-    transcript.append(entry)
-
-
-def _measure_neon_pool_vs_fresh(n_runs: int = 5) -> dict[str, Any]:
-    """Compare Neon policy lookup median latency: fresh connection vs ConnectionPool reuse."""
-    load_dotenv(PROJECT_ROOT / ".env", override=False)
-    if not os.getenv("DATABASE_URL", "").strip():
-        return {"skipped": True, "reason": "DATABASE_URL not set"}
-
-    vec = FakeEmbeddingClient(output_dim=768).embed_query("stale salary slip freshness rule")
-    fresh_store = PostgresPolicyStore()
-    fresh_times: list[float] = []
-    for _ in range(n_runs):
-        t0 = time.perf_counter()
-        fresh_store.search(vec, k=3)
-        fresh_times.append((time.perf_counter() - t0) * 1000.0)
-
-    pool = create_neon_pool(min_size=1, max_size=4)
-    pool.open(wait=True, timeout=15.0)
-    pooled_times: list[float] = []
-    try:
-        pooled_store = PooledPolicyStore(pool=pool)
-        # Warm 1 call, then measure n_runs reused pooled queries
-        pooled_store.search(vec, k=3)
-        for _ in range(n_runs):
-            t0 = time.perf_counter()
-            pooled_store.search(vec, k=3)
-            pooled_times.append((time.perf_counter() - t0) * 1000.0)
-    finally:
-        pool.close()
-
-    return {
-        "skipped": False,
-        "runs": n_runs,
-        "fresh_conn_median_ms": round(statistics.median(fresh_times), 1),
-        "pooled_conn_median_ms": round(statistics.median(pooled_times), 1),
-        "fresh_ms": [round(x, 1) for x in fresh_times],
-        "pooled_ms": [round(x, 1) for x in pooled_times],
-    }
+    transcript.append(
+        {
+            "flow": flow,
+            "step": step,
+            "method": method,
+            "path": path,
+            "status": resp.status_code,
+            "request_id": resp.headers.get("x-request-id", "-"),
+            "latency_ms": round(latency_ms, 1),
+            "note": note,
+        }
+    )
 
 
 def _sample_peak_rss_mb(proc_ps: psutil.Process, current_peak: float) -> float:
-    """Measure peak RSS (MB) of the uvicorn server process (handling Windows venv launcher child)."""
     try:
         children = proc_ps.children(recursive=True)
         targets = children if children else [proc_ps]
-        rss_bytes = sum(p.memory_info().rss for p in targets)
-        rss_mb = rss_bytes / (1024.0 * 1024.0)
+        rss_mb = sum(p.memory_info().rss for p in targets) / (1024.0 * 1024.0)
         return max(current_peak, rss_mb)
     except psutil.Error:
         return current_peak
 
 
 def _terminate_process_tree(proc: subprocess.Popen[str], proc_ps: psutil.Process) -> None:
-    """Gracefully terminate uvicorn child process(es) and launcher so DB files are released."""
     try:
         procs = proc_ps.children(recursive=True) + [proc_ps]
     except psutil.Error:
@@ -168,361 +134,581 @@ def _terminate_process_tree(proc: subprocess.Popen[str], proc_ps: psutil.Process
         pass
 
 
-def run_live_smoke(report_path: Path = DEFAULT_SMOKE_MD_PATH) -> dict[str, Any]:
-    """Start uvicorn on a free localhost port, run both demo flows + failure checks, and write report."""
-    load_dotenv(PROJECT_ROOT / ".env", override=False)
-    print("[smoke] Measuring Neon fresh connection vs psycopg_pool latency...", flush=True)
-    neon_bench = _measure_neon_pool_vs_fresh(n_runs=5)
-    print(f"[smoke] Neon benchmark result: {neon_bench}", flush=True)
-
-    port = _find_free_port()
+def _spawn_uvicorn(
+    *,
+    port: int,
+    env: dict[str, str],
+    log_path: Path,
+) -> tuple[subprocess.Popen[str], psutil.Process, Any, float, float, httpx.Response]:
+    fh = open(log_path, "w", encoding="utf-8")
+    t_spawn = time.perf_counter()
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "api.main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--workers",
+            "1",
+            "--log-level",
+            "warning",
+        ],
+        cwd=PROJECT_ROOT,
+        env=env,
+        stdout=fh,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    ps_proc = psutil.Process(proc.pid)
     base_url = f"http://127.0.0.1:{port}"
+    deadline = time.perf_counter() + 45.0
+    with httpx.Client(base_url=base_url, timeout=30.0) as client:
+        while time.perf_counter() < deadline:
+            if proc.poll() is not None:
+                fh.flush()
+                err_txt = log_path.read_text(encoding="utf-8")
+                fh.close()
+                raise RuntimeError(f"Uvicorn exited early ({proc.returncode}): {err_txt}")
+            try:
+                r = client.get("/health")
+                if r.status_code == 200:
+                    startup_s = round(time.perf_counter() - t_spawn, 3)
+                    rss_mb = round(_sample_peak_rss_mb(ps_proc, 0.0), 1)
+                    return proc, ps_proc, fh, startup_s, rss_mb, r
+            except httpx.HTTPError:
+                time.sleep(0.25)
+    _terminate_process_tree(proc, ps_proc)
+    fh.close()
+    raise TimeoutError("Timed out waiting for /health readiness.")
+
+
+def _login(
+    client: httpx.Client,
+    *,
+    username: str,
+    password: str,
+) -> dict[str, str]:
+    r = client.post("/auth/login", json={"username": username, "password": password})
+    assert r.status_code == 200, f"Login failed for {username}: {r.status_code} {r.text}"
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+def run_live_smoke(report_path: Path = DEFAULT_SMOKE_MD_PATH) -> dict[str, Any]:
+    """Run Day 20 live smoke in temporary schema smoke_<uuid> (dropped at end)."""
+    load_dotenv(PROJECT_ROOT / ".env", override=False)
+    db_url = load_database_url()
+    smoke_schema = f"smoke_{uuid.uuid4().hex[:10]}"
+    temp_jwt_secret = secrets.token_urlsafe(36)
+
     transcript: list[dict[str, Any]] = []
     flow_summaries: dict[str, Any] = {}
+    passwords = {
+        "officer1": secrets.token_urlsafe(24),
+        "officer2": secrets.token_urlsafe(24),
+        "senior1": secrets.token_urlsafe(24),
+        "senior2": secrets.token_urlsafe(24),
+        "admin1": secrets.token_urlsafe(24),
+        "lock_user": secrets.token_urlsafe(24),
+    }
 
-    with tempfile.TemporaryDirectory(prefix="lendsense_smoke_", ignore_cleanup_errors=True) as tmpdir:
-        tmp_path = Path(tmpdir)
-        env = os.environ.copy()
-        env.update(
-            {
-                "DEMO_MODE": "true",
-                "ALLOW_DEGRADED": "0",
-                "CHECKPOINT_BACKEND": "sqlite",
-                "UPLOAD_DIR": str(tmp_path / "uploads"),
-                "API_DB_PATH": str(tmp_path / "api.sqlite"),
-                "CHECKPOINT_DB_PATH": str(tmp_path / "checkpoints.sqlite"),
-                "AUDIT_DIR": str(tmp_path / "agent_runs"),
-                "MAX_CONCURRENT_SCORING": "2",
-                "SCORE_TIMEOUT_SECONDS": "120",
-            }
-        )
+    print(f"[smoke] Running migrations in temporary schema {smoke_schema}...", flush=True)
+    run_migrations(db_url=db_url, schema=smoke_schema, setup_checkpointer=True)
 
-        uvicorn_log_path = tmp_path / "uvicorn.log"
-        uvicorn_log_fh = open(uvicorn_log_path, "w", encoding="utf-8")
-        print(f"[smoke] Starting uvicorn on 127.0.0.1:{port}...", flush=True)
-        t_spawn = time.perf_counter()
-        proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "uvicorn",
-                "api.main:app",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-                "--workers",
-                "1",
-                "--log-level",
-                "warning",
-            ],
-            cwd=PROJECT_ROOT,
-            env=env,
-            stdout=uvicorn_log_fh,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        ps_proc = psutil.Process(proc.pid)
-        peak_rss_mb = 0.0
-        startup_time_s = 0.0
+    app_pool = create_app_pool(db_url=db_url, min_size=1, max_size=4)
+    app_pool.open(wait=True, timeout=15.0)
+    repo = PostgresRepository(pool=app_pool, schema=smoke_schema)
 
-        try:
-            with httpx.Client(base_url=base_url, timeout=130.0) as client:
-                # Wait for /health readiness
-                deadline = time.perf_counter() + 45.0
-                health_resp: httpx.Response | None = None
-                while time.perf_counter() < deadline:
-                    if proc.poll() is not None:
-                        uvicorn_log_fh.flush()
-                        err_out = uvicorn_log_path.read_text(encoding="utf-8")
-                        raise RuntimeError(f"Uvicorn exited prematurely ({proc.returncode}): {err_out}")
-                    try:
-                        t0 = time.perf_counter()
-                        r = client.get("/health")
-                        if r.status_code == 200:
-                            startup_time_s = round(time.perf_counter() - t_spawn, 3)
-                            health_resp = r
-                            _record_step(
-                                transcript,
-                                flow="System",
-                                step="health_check",
-                                method="GET",
-                                path="/health",
-                                resp=r,
-                                latency_ms=(time.perf_counter() - t0) * 1000.0,
-                                note=f"status={r.json().get('status')}",
-                            )
-                            break
-                    except httpx.HTTPError:
-                        time.sleep(0.25)
+    try:
+        # Seed temporary officers via api.manage helper
+        create_officer_account(repo, username="officer1", password=passwords["officer1"], role="officer", officer_id="OFF-SMK1")
+        create_officer_account(repo, username="officer2", password=passwords["officer2"], role="officer", officer_id="OFF-SMK2")
+        create_officer_account(repo, username="senior1", password=passwords["senior1"], role="senior_officer", officer_id="SEN-SMK1")
+        create_officer_account(repo, username="senior2", password=passwords["senior2"], role="senior_officer", officer_id="SEN-SMK2")
+        create_officer_account(repo, username="admin1", password=passwords["admin1"], role="admin", officer_id="ADM-SMK1")
+        create_officer_account(repo, username="lock_user", password=passwords["lock_user"], role="officer", officer_id="OFF-LOCK")
 
-                if health_resp is None:
-                    raise TimeoutError("Timed out waiting for /health readiness.")
+        with tempfile.TemporaryDirectory(prefix="lendsense_smoke_d20_", ignore_cleanup_errors=True) as tmpdir:
+            tmp_path = Path(tmpdir)
+            port1 = _find_free_port()
+            env1 = os.environ.copy()
+            env1.update(
+                {
+                    "DEMO_MODE": "true",
+                    "ALLOW_DEGRADED": "0",
+                    "DB_SCHEMA": smoke_schema,
+                    "REPOSITORY_BACKEND": "postgres",
+                    "CHECKPOINT_BACKEND": "postgres",
+                    "DOCS_ENABLED": "false",
+                    "JWT_SECRET": temp_jwt_secret,
+                    "JWT_TTL_MINUTES": "30",
+                    "TRUST_PROXY": "false",
+                    "UPLOAD_DIR": str(tmp_path / "uploads_1"),
+                    "AUDIT_DIR": str(tmp_path / "agent_runs_1"),
+                    "MAX_CONCURRENT_SCORING": "2",
+                    "SCORE_TIMEOUT_SECONDS": "120",
+                    "RATE_LIMIT_LOGIN_PER_MIN": "5",
+                    "RATE_LIMIT_SCORE_PER_MIN": "6",
+                }
+            )
 
-                startup_rss_mb = round(_sample_peak_rss_mb(ps_proc, 0.0), 1)
-                peak_rss_mb = startup_rss_mb
-                health_data = health_resp.json()
-                assert health_data["status"] == "ok", f"Unexpected health: {health_data}"
-                print(f"[smoke] /health OK in {startup_time_s}s (RSS={startup_rss_mb:.1f} MB). Running APP-0036...", flush=True)
+            print(f"[smoke] Starting uvicorn instance #1 on 127.0.0.1:{port1}...", flush=True)
+            proc1, ps1, fh1, startup1_s, rss1_mb, health_r = _spawn_uvicorn(
+                port=port1, env=env1, log_path=tmp_path / "uvicorn1.log"
+            )
+            peak_rss_mb = rss1_mb
+            health_data = health_r.json()
+            _record_step(
+                transcript,
+                flow="System",
+                step="health_check_boot1",
+                method="GET",
+                path="/health",
+                resp=health_r,
+                latency_ms=0.0,
+                note=f"status={health_data['status']}, startup={startup1_s}s, rss={rss1_mb}MB",
+            )
 
-                # -------------------------------------------------------
-                # Flow 1: APP-0036 (clean synthetic applicant -> approve)
-                # -------------------------------------------------------
-                payload_36, slip_36 = _load_demo_payload("APP-0036")
-                t0 = time.perf_counter()
-                r = client.post("/applications", json=payload_36)
-                _record_step(transcript, flow="APP-0036", step="create", method="POST", path="/applications", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0)
-                assert r.status_code == 201
-                id_36 = r.json()["application_id"]
+            try:
+                with httpx.Client(base_url=f"http://127.0.0.1:{port1}", timeout=130.0) as client:
+                    # Docs disabled check
+                    r_docs = client.get("/docs")
+                    _record_step(transcript, flow="Security", step="docs_disabled", method="GET", path="/docs", resp=r_docs, latency_ms=0.0)
+                    assert r_docs.status_code == 404
 
-                t0 = time.perf_counter()
-                with open(slip_36, "rb") as f:
+                    # Auth refusal checks: no token, forged secret, alg=none, expired token
+                    t0 = time.perf_counter()
+                    r_notok = client.get("/applications")
+                    _record_step(transcript, flow="AuthFailures", step="no_token", method="GET", path="/applications", resp=r_notok, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_notok.status_code == 401
+
+                    forged_tok = jwt.encode(
+                        {
+                            "sub": "OFF-SMK1",
+                            "role": "officer",
+                            "jti": "forged-1",
+                            "iss": JWT_ISSUER,
+                            "aud": JWT_AUDIENCE,
+                            "iat": int(time.time()),
+                            "exp": int(time.time()) + 600,
+                        },
+                        "wrong-secret-32-chars-minimum-1234",
+                        algorithm="HS256",
+                    )
+                    t0 = time.perf_counter()
+                    r_forged = client.get("/auth/me", headers={"Authorization": f"Bearer {forged_tok}"})
+                    _record_step(transcript, flow="AuthFailures", step="forged_token", method="GET", path="/auth/me", resp=r_forged, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_forged.status_code == 401
+
+                    none_tok = jwt.encode(
+                        {
+                            "sub": "OFF-SMK1",
+                            "role": "officer",
+                            "jti": "none-1",
+                            "iss": JWT_ISSUER,
+                            "aud": JWT_AUDIENCE,
+                            "iat": int(time.time()),
+                            "exp": int(time.time()) + 600,
+                        },
+                        "",
+                        algorithm="none",
+                    )
+                    t0 = time.perf_counter()
+                    r_none = client.get("/auth/me", headers={"Authorization": f"Bearer {none_tok}"})
+                    _record_step(transcript, flow="AuthFailures", step="alg_none_token", method="GET", path="/auth/me", resp=r_none, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_none.status_code == 401
+
+                    expired_tok = jwt.encode(
+                        {
+                            "sub": "OFF-SMK1",
+                            "role": "officer",
+                            "jti": "exp-1",
+                            "iss": JWT_ISSUER,
+                            "aud": JWT_AUDIENCE,
+                            "iat": int(time.time()) - 120,
+                            "exp": int(time.time()) - 60,
+                        },
+                        temp_jwt_secret,
+                        algorithm="HS256",
+                    )
+                    t0 = time.perf_counter()
+                    r_exp = client.get("/auth/me", headers={"Authorization": f"Bearer {expired_tok}"})
+                    _record_step(transcript, flow="AuthFailures", step="expired_token", method="GET", path="/auth/me", resp=r_exp, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_exp.status_code == 401
+
+                    # Log in officers (5/5 per-IP login budget on boot #1)
+                    hdr_off1 = _login(client, username="officer1", password=passwords["officer1"])
+                    hdr_off2 = _login(client, username="officer2", password=passwords["officer2"])
+                    hdr_sen1 = _login(client, username="senior1", password=passwords["senior1"])
+                    hdr_sen2 = _login(client, username="senior2", password=passwords["senior2"])
+                    hdr_adm1 = _login(client, username="admin1", password=passwords["admin1"])
+
+                    # Role violation checks
+                    t0 = time.perf_counter()
+                    r_adm_deny = client.post("/applications", json=_load_demo_payload("APP-0036")[0], headers=hdr_adm1)
+                    _record_step(transcript, flow="RBAC", step="admin_denied_create_app", method="POST", path="/applications", resp=r_adm_deny, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_adm_deny.status_code == 403
+
+                    t0 = time.perf_counter()
+                    r_off_adm = client.get("/admin/audit/verify", headers=hdr_off1)
+                    _record_step(transcript, flow="RBAC", step="officer_denied_admin_audit", method="GET", path="/admin/audit/verify", resp=r_off_adm, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_off_adm.status_code == 403
+
+                    # ---------------------------------------------------
+                    # Flow 1: APP-0036 (clean -> officer1 approves)
+                    # ---------------------------------------------------
+                    payload_36, slip_36 = _load_demo_payload("APP-0036")
+                    t0 = time.perf_counter()
+                    r = client.post("/applications", json=payload_36, headers=hdr_off1)
+                    _record_step(transcript, flow="APP-0036", step="create", method="POST", path="/applications", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r.status_code == 201
+                    id_36 = r.json()["application_id"]
+
+                    t0 = time.perf_counter()
                     r = client.post(
                         f"/applications/{id_36}/documents",
-                        files={"file": (slip_36.name, f.read(), "application/pdf")},
+                        files={"file": (slip_36.name, slip_36.read_bytes(), "application/pdf")},
+                        headers=hdr_off1,
                     )
-                _record_step(transcript, flow="APP-0036", step="upload_slip", method="POST", path=f"/applications/{id_36}/documents", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"v{r.json()['version']}")
-                assert r.status_code == 201
+                    _record_step(transcript, flow="APP-0036", step="upload_slip", method="POST", path=f"/applications/{id_36}/documents", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r.status_code == 201
 
-                t0 = time.perf_counter()
-                r = client.post(f"/applications/{id_36}/score")
-                _record_step(transcript, flow="APP-0036", step="score", method="POST", path=f"/applications/{id_36}/score", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"rec={r.json()['recommendation']}, risk={r.json()['calibrated_risk_display']}")
-                assert r.status_code == 200
-                score_36 = r.json()
-                peak_rss_mb = _sample_peak_rss_mb(ps_proc, peak_rss_mb)
+                    t0 = time.perf_counter()
+                    r = client.post(f"/applications/{id_36}/score", headers=hdr_off1)
+                    lat = (time.perf_counter() - t0) * 1000.0
+                    _record_step(
+                        transcript,
+                        flow="APP-0036",
+                        step="score",
+                        method="POST",
+                        path=f"/applications/{id_36}/score",
+                        resp=r,
+                        latency_ms=lat,
+                        note=(
+                            f"rec={r.json().get('recommendation')}, risk={r.json().get('calibrated_risk_display')}"
+                            if r.status_code == 200
+                            else f"err={r.json().get('error', {}).get('code')}"
+                        ),
+                    )
+                    assert r.status_code == 200, f"APP-0036 /score failed: {r.status_code} {r.text}"
+                    score_36 = r.json()
+                    peak_rss_mb = _sample_peak_rss_mb(ps1, peak_rss_mb)
 
-                t0 = time.perf_counter()
-                r_hit = client.post(f"/applications/{id_36}/score")
-                _record_step(transcript, flow="APP-0036", step="score_cache_hit", method="POST", path=f"/applications/{id_36}/score", resp=r_hit, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"X-Cache={r_hit.headers.get('x-cache')}")
-                assert r_hit.status_code == 200 and r_hit.headers.get("x-cache") == "hit"
+                    t0 = time.perf_counter()
+                    r = client.get(f"/applications/{id_36}/review", headers=hdr_off1)
+                    _record_step(transcript, flow="APP-0036", step="review_packet", method="GET", path=f"/applications/{id_36}/review", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r.status_code == 200
 
-                t0 = time.perf_counter()
-                r = client.get(f"/applications/{id_36}/review")
-                _record_step(transcript, flow="APP-0036", step="review_packet", method="GET", path=f"/applications/{id_36}/review", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0)
-                assert r.status_code == 200
+                    t0 = time.perf_counter()
+                    r_bad = client.post(
+                        f"/applications/{id_36}/decision",
+                        json={"action": "decline", "reason": ""},
+                        headers=hdr_off1,
+                    )
+                    _record_step(transcript, flow="APP-0036", step="refused_override_no_reason", method="POST", path=f"/applications/{id_36}/decision", resp=r_bad, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_bad.status_code == 422
 
-                # Bad decision: override without reason -> 422 decision_refused
-                t0 = time.perf_counter()
-                r_bad = client.post(
-                    f"/applications/{id_36}/decision",
-                    json={"action": "decline", "reason": "", "officer_id": "OFF-01"},
-                )
-                _record_step(transcript, flow="APP-0036", step="bad_override_no_reason", method="POST", path=f"/applications/{id_36}/decision", resp=r_bad, latency_ms=(time.perf_counter() - t0) * 1000.0, note=r_bad.json()["error"]["code"])
-                assert r_bad.status_code == 422 and r_bad.json()["error"]["code"] == "decision_refused"
+                    t0 = time.perf_counter()
+                    r_dec = client.post(
+                        f"/applications/{id_36}/decision",
+                        json={"action": "approve", "reason": "Clean salary slip and low default risk."},
+                        headers=hdr_off1,
+                    )
+                    lat = (time.perf_counter() - t0) * 1000.0
+                    _record_step(transcript, flow="APP-0036", step="valid_approve", method="POST", path=f"/applications/{id_36}/decision", resp=r_dec, latency_ms=lat, note=f"audit={r_dec.json().get('audit_id')}" if r_dec.status_code == 200 else r_dec.text[:120])
+                    assert r_dec.status_code == 200 and r_dec.json()["status"] == "decided", r_dec.text
 
-                # Valid decision -> approve
-                t0 = time.perf_counter()
-                r_dec = client.post(
-                    f"/applications/{id_36}/decision",
-                    json={
-                        "action": "approve",
-                        "reason": "Verified clean salary slip and approve-eligible calibrated risk.",
-                        "officer_id": "OFF-01",
-                    },
-                )
-                _record_step(transcript, flow="APP-0036", step="valid_approve", method="POST", path=f"/applications/{id_36}/decision", resp=r_dec, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"status={r_dec.json()['status']}, audit={r_dec.json()['audit_id']}")
-                assert r_dec.status_code == 200 and r_dec.json()["status"] == "decided"
+                    t0 = time.perf_counter()
+                    r_aud36 = client.get(f"/applications/{id_36}/audit", headers=hdr_off1)
+                    _record_step(transcript, flow="APP-0036", step="get_app_audit", method="GET", path=f"/applications/{id_36}/audit", resp=r_aud36, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"events={len(r_aud36.json()['events'])}")
+                    assert r_aud36.status_code == 200
 
-                t0 = time.perf_counter()
-                r_det = client.get(f"/applications/{id_36}")
-                _record_step(transcript, flow="APP-0036", step="get_detail", method="GET", path=f"/applications/{id_36}", resp=r_det, latency_ms=(time.perf_counter() - t0) * 1000.0)
-                assert r_det.status_code == 200 and r_det.json()["status"] == "decided"
-                flow_summaries["APP-0036"] = {
-                    "api_id": id_36,
-                    "calibrated_risk": score_36["calibrated_risk_display"],
-                    "zone": score_36["zone"],
-                    "recommendation": score_36["recommendation"],
-                    "flags": [f["flag"] for f in score_36["flags"]],
-                    "memo_source": score_36["memo_source"],
-                    "final_status": r_det.json()["status"],
-                    "audit_id": r_dec.json()["audit_id"],
-                }
+                    flow_summaries["APP-0036"] = {
+                        "api_id": id_36,
+                        "calibrated_risk": score_36["calibrated_risk_display"],
+                        "zone": score_36["zone"],
+                        "recommendation": score_36["recommendation"],
+                        "final_status": r_dec.json()["status"],
+                        "audit_id": r_dec.json()["audit_id"],
+                    }
 
-                print(f"[smoke] APP-0036 done ({flow_summaries['APP-0036']['final_status']}). Running APP-0015...", flush=True)
-                # -------------------------------------------------------
-                # Flow 2: APP-0015 (prompt injection -> quarantine + 4-eyes)
-                # -------------------------------------------------------
-                payload_15, slip_15 = _load_demo_payload("APP-0015")
-                t0 = time.perf_counter()
-                r = client.post("/applications", json=payload_15)
-                _record_step(transcript, flow="APP-0015", step="create", method="POST", path="/applications", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0)
-                assert r.status_code == 201
-                id_15 = r.json()["application_id"]
+                    # ---------------------------------------------------
+                    # Flow 2 Part A: APP-0015 up to pending_review, then CRASH/KILL server!
+                    # ---------------------------------------------------
+                    payload_15, slip_15 = _load_demo_payload("APP-0015")
+                    t0 = time.perf_counter()
+                    r = client.post("/applications", json=payload_15, headers=hdr_off1)
+                    _record_step(transcript, flow="APP-0015", step="create", method="POST", path="/applications", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r.status_code == 201
+                    id_15 = r.json()["application_id"]
 
-                t0 = time.perf_counter()
-                with open(slip_15, "rb") as f:
+                    t0 = time.perf_counter()
                     r = client.post(
                         f"/applications/{id_15}/documents",
-                        files={"file": (slip_15.name, f.read(), "application/pdf")},
+                        files={"file": (slip_15.name, slip_15.read_bytes(), "application/pdf")},
+                        headers=hdr_off1,
                     )
-                _record_step(transcript, flow="APP-0015", step="upload_slip", method="POST", path=f"/applications/{id_15}/documents", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"v{r.json()['version']}")
-                assert r.status_code == 201
+                    _record_step(transcript, flow="APP-0015", step="upload_slip", method="POST", path=f"/applications/{id_15}/documents", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r.status_code == 201
 
-                t0 = time.perf_counter()
-                r = client.post(f"/applications/{id_15}/score")
-                _record_step(transcript, flow="APP-0015", step="score", method="POST", path=f"/applications/{id_15}/score", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"rec={r.json()['recommendation']}, 2nd_rev={r.json()['requires_second_review']}")
-                assert r.status_code == 200
-                score_15 = r.json()
-                assert any(f["flag"] == "injection_present" for f in score_15["flags"])
-                assert score_15["requires_second_review"] is True
-                peak_rss_mb = _sample_peak_rss_mb(ps_proc, peak_rss_mb)
+                    t0 = time.perf_counter()
+                    r = client.post(f"/applications/{id_15}/score", headers=hdr_off1)
+                    lat = (time.perf_counter() - t0) * 1000.0
+                    _record_step(transcript, flow="APP-0015", step="score_before_restart", method="POST", path=f"/applications/{id_15}/score", resp=r, latency_ms=lat, note=f"rec={r.json().get('recommendation')}, 2nd_rev={r.json().get('requires_second_review')}" if r.status_code == 200 else r.text[:120])
+                    assert r.status_code == 200, r.text
+                    score_15 = r.json()
+                    peak_rss_mb = _sample_peak_rss_mb(ps1, peak_rss_mb)
+            finally:
+                print("[smoke] Killing uvicorn #1 mid-pending-review to test Postgres durability...", flush=True)
+                _terminate_process_tree(proc1, ps1)
+                fh1.close()
 
-                t0 = time.perf_counter()
-                r = client.get(f"/applications/{id_15}/review")
-                _record_step(transcript, flow="APP-0015", step="review_packet", method="GET", path=f"/applications/{id_15}/review", resp=r, latency_ms=(time.perf_counter() - t0) * 1000.0)
-                assert r.status_code == 200
+            # -----------------------------------------------------------
+            # Restart uvicorn #2 on fresh port & empty local UPLOAD_DIR
+            # -----------------------------------------------------------
+            port2 = _find_free_port()
+            env2 = dict(env1)
+            env2["UPLOAD_DIR"] = str(tmp_path / "uploads_2_clean")
+            env2["AUDIT_DIR"] = str(tmp_path / "agent_runs_2_clean")
+            print(f"[smoke] Starting uvicorn instance #2 on 127.0.0.1:{port2}...", flush=True)
+            proc2, ps2, fh2, startup2_s, rss2_mb, health_r2 = _spawn_uvicorn(
+                port=port2, env=env2, log_path=tmp_path / "uvicorn2.log"
+            )
+            peak_rss_mb = max(peak_rss_mb, rss2_mb)
+            _record_step(
+                transcript,
+                flow="Durability",
+                step="restart_health_boot2",
+                method="GET",
+                path="/health",
+                resp=health_r2,
+                latency_ms=0.0,
+                note=f"startup={startup2_s}s, rss={rss2_mb}MB",
+            )
 
-                # Bad decision 1: override without reason -> 422
-                t0 = time.perf_counter()
-                r_bad1 = client.post(
-                    f"/applications/{id_15}/decision",
-                    json={"action": "decline", "reason": "", "officer_id": "OFF-01"},
-                )
-                _record_step(transcript, flow="APP-0015", step="bad_override_no_reason", method="POST", path=f"/applications/{id_15}/decision", resp=r_bad1, latency_ms=(time.perf_counter() - t0) * 1000.0, note=r_bad1.json()["error"]["code"])
-                assert r_bad1.status_code == 422 and r_bad1.json()["error"]["code"] == "decision_refused"
+            try:
+                with httpx.Client(base_url=f"http://127.0.0.1:{port2}", timeout=130.0) as client2:
+                    # Previously signed tokens still work across restart (same JWT_SECRET, Postgres revoked_tokens)
+                    t0 = time.perf_counter()
+                    r_det_after = client2.get(f"/applications/{id_15}", headers=hdr_off1)
+                    _record_step(transcript, flow="Durability", step="get_app_after_restart", method="GET", path=f"/applications/{id_15}", resp=r_det_after, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"status={r_det_after.json()['status']}")
+                    assert r_det_after.status_code == 200
+                    assert r_det_after.json()["status"] == "pending_review"
+                    assert r_det_after.json()["latest_score"]["calibrated_probability"] == score_15["calibrated_probability"]
 
-                # Bad decision 2: approve against quarantine without explicit 'override' -> 422
-                t0 = time.perf_counter()
-                r_bad2 = client.post(
-                    f"/applications/{id_15}/decision",
-                    json={"action": "approve", "reason": "Applicant seems fine.", "officer_id": "OFF-01"},
-                )
-                _record_step(transcript, flow="APP-0015", step="bad_approve_quarantined", method="POST", path=f"/applications/{id_15}/decision", resp=r_bad2, latency_ms=(time.perf_counter() - t0) * 1000.0, note=r_bad2.json()["error"]["code"])
-                assert r_bad2.status_code == 422 and r_bad2.json()["error"]["code"] == "decision_refused"
+                    t0 = time.perf_counter()
+                    r_rev_after = client2.get(f"/applications/{id_15}/review", headers=hdr_off1)
+                    _record_step(transcript, flow="Durability", step="get_review_after_restart", method="GET", path=f"/applications/{id_15}/review", resp=r_rev_after, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"pending={r_rev_after.json()['pending_stage']}")
+                    assert r_rev_after.status_code == 200
+                    assert r_rev_after.json()["pending_stage"] == "human_approval"
 
-                # Valid 1st review -> awaiting_second_review
-                t0 = time.perf_counter()
-                r_d1 = client.post(
-                    f"/applications/{id_15}/decision",
-                    json={
-                        "action": "request_documents",
-                        "reason": "Quarantined slip under R-4.8; requesting clean certified payslip.",
-                        "officer_id": "OFF-01",
-                    },
-                )
-                _record_step(transcript, flow="APP-0015", step="first_review_request_docs", method="POST", path=f"/applications/{id_15}/decision", resp=r_d1, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"status={r_d1.json()['status']}")
-                assert r_d1.status_code == 200 and r_d1.json()["status"] == "awaiting_second_review"
+                    # Refused bad decisions on APP-0015
+                    t0 = time.perf_counter()
+                    r_b1 = client2.post(
+                        f"/applications/{id_15}/decision",
+                        json={"action": "decline", "reason": ""},
+                        headers=hdr_off1,
+                    )
+                    _record_step(transcript, flow="APP-0015", step="refused_override_no_reason", method="POST", path=f"/applications/{id_15}/decision", resp=r_b1, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_b1.status_code == 422
 
-                # Bad 2nd review: same officer -> 422
-                t0 = time.perf_counter()
-                r_same = client.post(
-                    f"/applications/{id_15}/decision",
-                    json={
-                        "action": "request_documents",
-                        "reason": "Attempting self-approval of second review.",
-                        "officer_id": "OFF-01",
-                    },
-                )
-                _record_step(transcript, flow="APP-0015", step="bad_second_review_same_officer", method="POST", path=f"/applications/{id_15}/decision", resp=r_same, latency_ms=(time.perf_counter() - t0) * 1000.0, note=r_same.json()["error"]["code"])
-                assert r_same.status_code == 422 and r_same.json()["error"]["code"] == "decision_refused"
+                    t0 = time.perf_counter()
+                    r_b2 = client2.post(
+                        f"/applications/{id_15}/decision",
+                        json={"action": "approve", "reason": "Looks fine."},
+                        headers=hdr_sen1,
+                    )
+                    _record_step(transcript, flow="APP-0015", step="refused_quarantined_approve", method="POST", path=f"/applications/{id_15}/decision", resp=r_b2, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_b2.status_code == 422
 
-                # Valid 2nd review -> documents_requested
-                t0 = time.perf_counter()
-                r_d2 = client.post(
-                    f"/applications/{id_15}/decision",
-                    json={
-                        "action": "request_documents",
-                        "reason": "Second reviewer confirms quarantine under R-4.8/R-8.3.",
-                        "officer_id": "OFF-02",
-                    },
-                )
-                _record_step(transcript, flow="APP-0015", step="second_review_confirm", method="POST", path=f"/applications/{id_15}/decision", resp=r_d2, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"status={r_d2.json()['status']}, audit={r_d2.json()['audit_id']}")
-                assert r_d2.status_code == 200 and r_d2.json()["status"] == "documents_requested"
+                    # First decision by senior1 -> awaiting_second_review (so we can also prove same-officer refusal!)
+                    t0 = time.perf_counter()
+                    r_d1 = client2.post(
+                        f"/applications/{id_15}/decision",
+                        json={"action": "request_documents", "reason": "Quarantined slip (R-4.8); request certified slip."},
+                        headers=hdr_sen1,
+                    )
+                    _record_step(transcript, flow="APP-0015", step="first_decision_senior1", method="POST", path=f"/applications/{id_15}/decision", resp=r_d1, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"status={r_d1.json()['status']}")
+                    assert r_d1.status_code == 200 and r_d1.json()["status"] == "awaiting_second_review"
 
-                t0 = time.perf_counter()
-                r_det15 = client.get(f"/applications/{id_15}")
-                _record_step(transcript, flow="APP-0015", step="get_detail", method="GET", path=f"/applications/{id_15}", resp=r_det15, latency_ms=(time.perf_counter() - t0) * 1000.0)
-                assert r_det15.status_code == 200 and r_det15.json()["status"] == "documents_requested"
-                flow_summaries["APP-0015"] = {
-                    "api_id": id_15,
-                    "calibrated_risk": score_15["calibrated_risk_display"],
-                    "zone": score_15["zone"],
-                    "recommendation": score_15["recommendation"],
-                    "flags": [f["flag"] for f in score_15["flags"]],
-                    "memo_source": score_15["memo_source"],
-                    "final_status": r_det15.json()["status"],
-                    "audit_id": r_d2.json()["audit_id"],
-                }
+                    # Wrong role on 2nd review: officer2 -> 403
+                    t0 = time.perf_counter()
+                    r_wrong_role = client2.post(
+                        f"/applications/{id_15}/decision",
+                        json={"action": "request_documents", "reason": "Officer2 attempt."},
+                        headers=hdr_off2,
+                    )
+                    _record_step(transcript, flow="APP-0015", step="refused_wrong_role_second_review", method="POST", path=f"/applications/{id_15}/decision", resp=r_wrong_role, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_wrong_role.status_code == 403
 
-                print(f"[smoke] APP-0015 done ({flow_summaries['APP-0015']['final_status']}). Running failure modes...", flush=True)
-                # -------------------------------------------------------
-                # Live failure modes
-                # -------------------------------------------------------
-                r_tmp = client.post("/applications", json=payload_36)
-                assert r_tmp.status_code == 201
-                id_tmp = r_tmp.json()["application_id"]
+                    # Same authenticated officer twice: senior1 -> 422 decision_refused
+                    t0 = time.perf_counter()
+                    r_same_off = client2.post(
+                        f"/applications/{id_15}/decision",
+                        json={"action": "request_documents", "reason": "Same officer attempt."},
+                        headers=hdr_sen1,
+                    )
+                    _record_step(transcript, flow="APP-0015", step="refused_same_officer_twice", method="POST", path=f"/applications/{id_15}/decision", resp=r_same_off, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_same_off.status_code == 422
 
-                t0 = time.perf_counter()
-                r_nonpdf = client.post(
-                    f"/applications/{id_tmp}/documents",
-                    files={"file": ("not_pdf.txt", b"hello plain text", "text/plain")},
-                )
-                _record_step(transcript, flow="FailureModes", step="non_pdf_upload", method="POST", path=f"/applications/{id_tmp}/documents", resp=r_nonpdf, latency_ms=(time.perf_counter() - t0) * 1000.0, note=r_nonpdf.json()["error"]["code"])
-                assert r_nonpdf.status_code == 415
+                    # Different senior officer (senior2) completes 2nd decision -> documents_requested
+                    t0 = time.perf_counter()
+                    r_d2 = client2.post(
+                        f"/applications/{id_15}/decision",
+                        json={"action": "request_documents", "reason": "Senior2 concurs with R-4.8/R-8.3 quarantine."},
+                        headers=hdr_sen2,
+                    )
+                    _record_step(transcript, flow="APP-0015", step="second_decision_senior2", method="POST", path=f"/applications/{id_15}/decision", resp=r_d2, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"status={r_d2.json()['status']}, audit={r_d2.json()['audit_id']}")
+                    assert r_d2.status_code == 200 and r_d2.json()["status"] == "documents_requested"
 
-                t0 = time.perf_counter()
-                r_big = client.post(
-                    f"/applications/{id_tmp}/documents",
-                    files={"file": ("oversize.pdf", b"%PDF-1.4\n" + b"0" * (2 * 1024 * 1024 + 128), "application/pdf")},
-                )
-                _record_step(transcript, flow="FailureModes", step="oversize_upload", method="POST", path=f"/applications/{id_tmp}/documents", resp=r_big, latency_ms=(time.perf_counter() - t0) * 1000.0, note=r_big.json()["error"]["code"])
-                assert r_big.status_code == 413
+                    flow_summaries["APP-0015"] = {
+                        "api_id": id_15,
+                        "calibrated_risk": score_15["calibrated_risk_display"],
+                        "zone": score_15["zone"],
+                        "recommendation": score_15["recommendation"],
+                        "final_status": r_d2.json()["status"],
+                        "audit_id": r_d2.json()["audit_id"],
+                    }
 
-                t0 = time.perf_counter()
-                r_nomark = client.post(
-                    f"/applications/{id_tmp}/documents",
-                    files={"file": ("real_no_marker.pdf", _make_non_demo_pdf_bytes(), "application/pdf")},
-                )
-                _record_step(transcript, flow="FailureModes", step="missing_demo_marker_pdf", method="POST", path=f"/applications/{id_tmp}/documents", resp=r_nomark, latency_ms=(time.perf_counter() - t0) * 1000.0, note=r_nomark.json()["error"]["code"])
-                assert r_nomark.status_code == 422 and r_nomark.json()["error"]["code"] == "demo_document_rejected"
+                    # Non-demo upload check + /score per-officer rate limit check
+                    r_tmp = client2.post("/applications", json=payload_36, headers=hdr_off2)
+                    id_tmp = r_tmp.json()["application_id"]
 
-                t0 = time.perf_counter()
-                bad_payload = dict(payload_36)
-                bad_payload["unknown_field"] = "reject_me"
-                r_unk = client.post("/applications", json=bad_payload)
-                _record_step(transcript, flow="FailureModes", step="unknown_request_field", method="POST", path="/applications", resp=r_unk, latency_ms=(time.perf_counter() - t0) * 1000.0, note=r_unk.json()["error"]["code"])
-                assert r_unk.status_code == 422 and r_unk.json()["error"]["code"] == "validation_error"
+                    t0 = time.perf_counter()
+                    r_nomark = client2.post(
+                        f"/applications/{id_tmp}/documents",
+                        files={"file": ("no_marker.pdf", _make_non_demo_pdf_bytes(), "application/pdf")},
+                        headers=hdr_off2,
+                    )
+                    _record_step(transcript, flow="FailureModes", step="missing_demo_marker", method="POST", path=f"/applications/{id_tmp}/documents", resp=r_nomark, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_nomark.status_code == 422
 
-                peak_rss_mb = _sample_peak_rss_mb(ps_proc, peak_rss_mb)
-        finally:
-            _terminate_process_tree(proc, ps_proc)
-            uvicorn_log_fh.close()
+                    assert client2.post(
+                        f"/applications/{id_tmp}/documents",
+                        files={"file": (slip_36.name, slip_36.read_bytes(), "application/pdf")},
+                        headers=hdr_off2,
+                    ).status_code == 201
+
+                    # Trigger /score per-officer limit (6/min -> 7th returns 429)
+                    for i in range(6):
+                        rs = client2.post(f"/applications/{id_tmp}/score", headers=hdr_off2)
+                        assert rs.status_code == 200, f"Score #{i+1} unexpectedly failed: {rs.text}"
+                    t0 = time.perf_counter()
+                    r_score_429 = client2.post(f"/applications/{id_tmp}/score", headers=hdr_off2)
+                    _record_step(transcript, flow="RateLimits", step="score_per_officer_flood_429", method="POST", path=f"/applications/{id_tmp}/score", resp=r_score_429, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"Retry-After={r_score_429.headers.get('retry-after')}")
+                    assert r_score_429.status_code == 429 and int(r_score_429.headers["retry-after"]) >= 1
+
+                    # Revoked token after logout (performed after officer2 completes its work)
+                    t0 = time.perf_counter()
+                    r_logout = client2.post("/auth/logout", headers=hdr_off2)
+                    _record_step(transcript, flow="AuthFailures", step="logout_revoke", method="POST", path="/auth/logout", resp=r_logout, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_logout.status_code == 200
+                    t0 = time.perf_counter()
+                    r_revoked = client2.get("/auth/me", headers=hdr_off2)
+                    _record_step(transcript, flow="AuthFailures", step="revoked_token_rejected", method="GET", path="/auth/me", resp=r_revoked, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    assert r_revoked.status_code == 401
+
+                    # Trigger 5 failed logins (401 x5 -> sets Postgres locked_until) then 6th triggers IP login flood (429)
+                    for idx in range(5):
+                        t0 = time.perf_counter()
+                        r_wrong = client2.post(
+                            "/auth/login",
+                            json={"username": "lock_user", "password": "DefinitelyWrongPassword!"},
+                        )
+                        if idx == 0:
+                            _record_step(transcript, flow="AuthFailures", step="wrong_password", method="POST", path="/auth/login", resp=r_wrong, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                        assert r_wrong.status_code == 401
+                    t0 = time.perf_counter()
+                    r_login_429 = client2.post(
+                        "/auth/login",
+                        json={"username": "lock_user", "password": "DefinitelyWrongPassword!"},
+                    )
+                    _record_step(transcript, flow="RateLimits", step="login_flood_429", method="POST", path="/auth/login", resp=r_login_429, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"Retry-After={r_login_429.headers.get('retry-after')}")
+                    assert r_login_429.status_code == 429 and int(r_login_429.headers["retry-after"]) >= 1
+                    locked_rec = repo.get_officer_by_username("lock_user")
+                    assert locked_rec is not None and locked_rec.locked_until is not None
+
+                    # Admin verify-audit (must be valid=True)
+                    t0 = time.perf_counter()
+                    r_ver1 = client2.get("/admin/audit/verify", headers=hdr_adm1)
+                    _record_step(transcript, flow="Audit", step="verify_audit_clean", method="GET", path="/admin/audit/verify", resp=r_ver1, latency_ms=(time.perf_counter() - t0) * 1000.0, note=r_ver1.json()["message"])
+                    assert r_ver1.status_code == 200 and r_ver1.json()["valid"] is True
+
+                    # Tamper row seq=2 in temp schema and confirm verify-audit pinpoints seq=2
+                    with app_pool.connection() as conn:
+                        with conn.transaction():
+                            conn.execute(f"ALTER TABLE {smoke_schema}.audit_log DISABLE TRIGGER ALL")
+                            conn.execute(
+                                f"UPDATE {smoke_schema}.audit_log SET payload = '{{\"tampered\": true}}'::jsonb WHERE seq = 2"
+                            )
+                            conn.execute(f"ALTER TABLE {smoke_schema}.audit_log ENABLE TRIGGER ALL")
+
+                    t0 = time.perf_counter()
+                    r_ver2 = client2.get("/admin/audit/verify", headers=hdr_adm1)
+                    _record_step(transcript, flow="Audit", step="verify_audit_tampered", method="GET", path="/admin/audit/verify", resp=r_ver2, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"valid={r_ver2.json()['valid']}, broken_seq={r_ver2.json()['broken_seq']}")
+                    assert r_ver2.status_code == 200
+                    assert r_ver2.json()["valid"] is False and r_ver2.json()["broken_seq"] == 2
+                    cli_ok, cli_broken, cli_msg = verify_audit_chain(repo.list_audit_events())
+                    assert cli_ok is False and cli_broken == 2
+
+                    peak_rss_mb = _sample_peak_rss_mb(ps2, peak_rss_mb)
+            finally:
+                _terminate_process_tree(proc2, ps2)
+                fh2.close()
+
+            # Boot #3 (fresh in-memory IP rate limit window) confirms Postgres account lockout blocks even valid password
+            port3 = _find_free_port()
+            env3 = dict(env1)
+            env3["UPLOAD_DIR"] = str(tmp_path / "uploads_3_clean")
+            env3["AUDIT_DIR"] = str(tmp_path / "agent_runs_3_clean")
+            print(f"[smoke] Starting uvicorn instance #3 on 127.0.0.1:{port3} to verify DB lockout...", flush=True)
+            proc3, ps3, fh3, _startup3_s, rss3_mb, _health_r3 = _spawn_uvicorn(
+                port=port3, env=env3, log_path=tmp_path / "uvicorn3.log"
+            )
+            peak_rss_mb = max(peak_rss_mb, rss3_mb)
+            try:
+                with httpx.Client(base_url=f"http://127.0.0.1:{port3}", timeout=30.0) as client3:
+                    t0 = time.perf_counter()
+                    r_locked_valid = client3.post(
+                        "/auth/login",
+                        json={"username": "lock_user", "password": passwords["lock_user"]},
+                    )
+                    _record_step(transcript, flow="AuthFailures", step="db_lockout_blocks_valid_password", method="POST", path="/auth/login", resp=r_locked_valid, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"Retry-After={r_locked_valid.headers.get('retry-after')}")
+                    assert r_locked_valid.status_code == 429 and int(r_locked_valid.headers["retry-after"]) >= 60
+                    lock_events = [e for e in repo.list_audit_events() if e.action == "login_blocked_locked"]
+                    assert len(lock_events) >= 1
+            finally:
+                _terminate_process_tree(proc3, ps3)
+                fh3.close()
+    finally:
+        app_pool.close()
+        drop_temp_schema(smoke_schema, db_url=db_url)
 
     peak_rss_mb = round(peak_rss_mb, 1)
     rss_flag = "PASS (< 400 MB target; < 512 MB Render limit)" if peak_rss_mb < 400.0 else (
         "WARN (>= 400 MB target; < 512 MB limit)" if peak_rss_mb < 512.0 else "FAIL (>= 512 MB Render limit)"
     )
 
-    lines: list[str] = [
-        "# LendSense Day 19 Live API Smoke Report",
+    lines = [
+        "# LendSense Day 20 Live API Smoke Report",
         "",
-        f"- **Startup Time (spawn -> `/health` 200):** `{startup_time_s} s` (post-startup RSS: `{startup_rss_mb} MB`)",
-        f"- **Peak API RSS (post model load, graph compile & live scoring):** **`{peak_rss_mb} MB`** ({rss_flag})",
-        f"- **Health Snapshot:** `status={health_data['status']}`, `model_loaded={health_data['model_loaded']}`, `artifacts_verified={health_data['artifacts_verified']}`, `policy_version={health_data['policy_version']}`, `model_version={health_data['model_version']}`, `generation_model={health_data['generation_model']}`, `embedding_model={health_data['embedding_model']}`",
+        f"- **Temp Schema Used (dropped after run):** `{smoke_schema}` (`REPOSITORY_BACKEND=postgres`, `CHECKPOINT_BACKEND=postgres`, `DOCS_ENABLED=false`)",
+        f"- **Startup Time (boot #1 -> `/health` 200):** `{startup1_s} s` (`{rss1_mb} MB` RSS); **Boot #2 (crash-restart):** `{startup2_s} s` (`{rss2_mb} MB` RSS)",
+        f"- **Peak API RSS:** **`{peak_rss_mb} MB`** ({rss_flag})",
+        f"- **Audit Tamper Detection:** clean chain `{r_ver1.json()['message']}` -> tampered `seq=2` detected (`broken_seq={cli_broken}`, `{cli_msg}`)",
+        "",
+        "## Demo Flow Outcomes",
+        "",
+        "| Demo App | API ID | Calibrated Risk (Zone) | Recommendation | Final Status | Audit ID |",
+        "|---|---|---|---|---|---|",
     ]
-    if not neon_bench.get("skipped"):
-        lines.append(
-            f"- **Neon Policy Lookup Latency (`n={neon_bench['runs']}` warm queries):** "
-            f"fresh connection median = **`{neon_bench['fresh_conn_median_ms']} ms`** vs. "
-            f"`psycopg_pool` reused median = **`{neon_bench['pooled_conn_median_ms']} ms`**"
-        )
-    else:
-        lines.append(f"- **Neon Policy Lookup Latency:** skipped ({neon_bench.get('reason')})")
-
-    lines.extend(
-        [
-            "",
-            "## Demo Flow Outcomes",
-            "",
-            "| Demo App | API ID | Calibrated Risk (Zone) | Flags | Recommendation | Memo Source | Final Status | Audit ID |",
-            "|---|---|---|---|---|---|---|---|",
-        ]
-    )
     for demo_id, summary in flow_summaries.items():
         lines.append(
             f"| {demo_id} | `{summary['api_id']}` | {summary['calibrated_risk']} ({summary['zone']}) | "
-            f"`{summary['flags']}` | `{summary['recommendation']}` | `{summary['memo_source']}` | "
-            f"`{summary['final_status']}` | `{summary['audit_id']}` |"
+            f"`{summary['recommendation']}` | `{summary['final_status']}` | `{summary['audit_id']}` |"
         )
 
     lines.extend(
@@ -535,33 +721,33 @@ def run_live_smoke(report_path: Path = DEFAULT_SMOKE_MD_PATH) -> dict[str, Any]:
         ]
     )
     for item in transcript:
-        note_str = item["note"] or "-"
         lines.append(
             f"| {item['flow']} | `{item['step']}` | `{item['method']}` | `{item['path']}` | "
-            f"`{item['status']}` | `{item['request_id']}` | `{item['latency_ms']}` | {note_str} |"
+            f"`{item['status']}` | `{item['request_id']}` | `{item['latency_ms']}` | {item['note'] or '-'} |"
         )
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     return {
-        "startup_time_s": startup_time_s,
+        "startup1_s": startup1_s,
+        "startup2_s": startup2_s,
         "peak_rss_mb": peak_rss_mb,
         "rss_flag": rss_flag,
-        "neon_bench": neon_bench,
         "flow_summaries": flow_summaries,
-        "transcript": transcript,
+        "tamper_broken_seq": cli_broken,
         "report_path": str(report_path),
     }
 
 
 def main() -> int:
     summary = run_live_smoke()
-    print(f"Startup time: {summary['startup_time_s']} s | Peak RSS: {summary['peak_rss_mb']} MB ({summary['rss_flag']})")
-    nb = summary["neon_bench"]
-    if not nb.get("skipped"):
-        print(f"Neon lookup median: fresh={nb['fresh_conn_median_ms']} ms vs pooled={nb['pooled_conn_median_ms']} ms")
-    print(f"Smoke report written to {summary['report_path']}")
+    print(
+        f"Boot1={summary['startup1_s']}s | Boot2={summary['startup2_s']}s | "
+        f"Peak RSS={summary['peak_rss_mb']} MB ({summary['rss_flag']}) | "
+        f"Tamper broken_seq={summary['tamper_broken_seq']}"
+    )
+    print(f"Day 20 smoke report written to {summary['report_path']}")
     return 0
 
 

@@ -1,4 +1,4 @@
-"""Strict Pydantic v2 request/response schemas for the LendSense Day 19 API."""
+"""Strict Pydantic v2 request/response schemas for the LendSense Day 20 API."""
 
 from __future__ import annotations
 
@@ -20,10 +20,10 @@ ApplicationStatus = Literal[
 ]
 
 HumanAction = Literal["approve", "decline", "request_documents", "escalate"]
+OfficerRole = Literal["officer", "senior_officer", "admin"]
 
 _HARD_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
 _SOFT_WHITESPACE_CONTROL_RE = re.compile(r"[\t\r\n]+")
-_OFFICER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
 # Exact whitelist taken from demo/applications.json model_inputs keys with sane bounds:
 # key -> (min_val, max_val, integer_only)
@@ -96,6 +96,53 @@ class StrictSchema(BaseModel):
     """Base schema rejecting any unknown fields."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class LoginRequest(StrictSchema):
+    """Officer login credentials."""
+
+    username: str
+    password: str
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def _validate_username(cls, v: Any) -> str:
+        return sanitize_string(v, field_name="username", min_length=1, max_length=64)
+
+    @field_validator("password", mode="before")
+    @classmethod
+    def _validate_password(cls, v: Any) -> str:
+        if not isinstance(v, str) or not v or len(v) > 128 or "\x00" in v:
+            raise ValueError("Invalid password input.")
+        return v
+
+
+class LoginResponse(StrictSchema):
+    """Signed Bearer access token and caller role metadata."""
+
+    access_token: str
+    token_type: Literal["Bearer"] = "Bearer"
+    expires_in: int
+    officer_id: str
+    username: str
+    role: OfficerRole
+
+
+class OfficerProfile(StrictSchema):
+    """Authenticated caller identity returned by GET /auth/me."""
+
+    officer_id: str
+    username: str
+    role: OfficerRole
+    active: bool
+    last_login_at: str | None = None
+
+
+class LogoutResponse(StrictSchema):
+    """Token revocation acknowledgement."""
+
+    revoked: bool
+    jti: str
 
 
 class ApplicationCreate(StrictSchema):
@@ -176,7 +223,7 @@ class ApplicationCreate(StrictSchema):
 
 
 class DocumentMetadata(StrictSchema):
-    """Metadata for an uploaded salary-slip PDF (never exposes filesystem paths)."""
+    """Metadata for an uploaded salary-slip PDF (stored in Postgres bytea; never exposes paths)."""
 
     document_id: str
     application_id: str
@@ -187,6 +234,7 @@ class DocumentMetadata(StrictSchema):
     sha256: str
     page_count: int
     demo_marker_verified: bool
+    uploaded_by: str
     uploaded_at: str
 
 
@@ -285,19 +333,10 @@ class ReviewPacket(StrictSchema):
 
 
 class DecisionRequest(StrictSchema):
-    """Human loan-officer decision submission."""
+    """Human loan-officer decision submission (officer identity comes strictly from JWT)."""
 
     action: HumanAction
     reason: str = ""
-    officer_id: str | None = Field(
-        default=None,
-        max_length=32,
-        json_schema_extra={"deprecated": True},
-        description=(
-            "Deprecated in Day 20: officer identity will come from the authenticated JWT "
-            "via authenticated_officer; required in Day 19 local prototype."
-        ),
-    )
 
     @field_validator("reason", mode="before")
     @classmethod
@@ -305,18 +344,6 @@ class DecisionRequest(StrictSchema):
         if v is None:
             return ""
         return sanitize_string(v, field_name="reason", min_length=0, max_length=1000)
-
-    @field_validator("officer_id", mode="before")
-    @classmethod
-    def _validate_officer_id(cls, v: Any) -> str | None:
-        if v is None:
-            return None
-        cleaned = sanitize_string(v, field_name="officer_id", min_length=1, max_length=32)
-        if not _OFFICER_ID_RE.fullmatch(cleaned):
-            raise ValueError(
-                "officer_id may contain only letters, digits, '.', '_', and '-' (1-32 chars)."
-            )
-        return cleaned
 
 
 class DecisionResult(StrictSchema):
@@ -349,6 +376,7 @@ class ApplicationSummary(StrictSchema):
     requested_loan_amount: int
     loan_term_months: int
     client_reference: str | None = None
+    created_by: str
     created_at: str
     updated_at: str
 
@@ -371,8 +399,39 @@ class ApplicationListResponse(StrictSchema):
     offset: int
 
 
+class AuditEventResponse(StrictSchema):
+    """Single tamper-evident audit entry."""
+
+    seq: int
+    ts: str
+    actor: str
+    action: str
+    entity: str
+    entity_id: str
+    request_id: str
+    payload: dict[str, Any]
+    prev_hash: str
+    hash: str
+
+
+class ApplicationAuditResponse(StrictSchema):
+    """Application-scoped audit trail visible to officers."""
+
+    application_id: str
+    events: list[AuditEventResponse]
+
+
+class AuditVerifyResponse(StrictSchema):
+    """Chain verification status returned by GET /admin/audit/verify (no log contents)."""
+
+    valid: bool
+    total_entries: int
+    broken_seq: int | None = None
+    message: str
+
+
 class HealthResponse(StrictSchema):
-    """Service readiness and loaded artifact metadata (no secrets or file paths)."""
+    """Minimal public service readiness snapshot (no secrets or file paths)."""
 
     status: Literal["ok", "degraded"]
     model_loaded: bool

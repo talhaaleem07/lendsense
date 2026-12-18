@@ -54,6 +54,8 @@ An AI-assisted loan underwriting prototype that verifies applicant documents, pr
 
 - **Day 19:** Built the local FastAPI underwriting service (`api/config.py`, `api/schemas.py`, `api/errors.py`, `api/repository.py`, `api/db.py`, `api/deps.py`, `api/main.py`, `api/export_openapi.py`, `api/smoke.py`) exposing `/health`, `/applications`, `/documents`, `/score`, `/review`, and `/decision` with SHA-256 frozen-artifact startup verification, Neon `psycopg_pool` pooling (`3744.4 ms` fresh vs. `408.2 ms` pooled median), single-worker `CHECKPOINT_BACKEND=sqlite` guard, strict `DEMO_MODE` PDF upload validation (`register_allowed_slip_dir`), `reports/openapi.json`, `reports/api_design.md`, and `reports/api_smoke.md` (`11.819 s` startup, `279.9 MB` peak RSS, `14/14` offline API tests passing).
 
+- **Day 20:** Upgraded the FastAPI service to deployable ephemeral-disk Postgres persistence (`api/migrations/001_init.sql`, `api/migrations_runner.py`, `PostgresRepository`, `bytea` document storage + transient `api/storage.py` temp files, PgBouncer-safe `SchemaPostgresSaver`), officer authentication (`hashlib.scrypt`, HS256 PyJWT + `revoked_tokens`, DB lockout), policy-derived RBAC (`officer`/`senior_officer`/`admin`, `DecisionRequest.officer_id` removed), bounded sliding-window rate limiting (`api/ratelimit.py`), tamper-evident SHA-256 `audit_log` with append-only DB trigger, and `python -m api.manage` CLI; documented in `reports/db_schema.md`, `reports/security_design.md`, `reports/api_smoke_day20.md` (`281.5 MB` peak RSS, crash-restart durability + `seq=2` tamper detection verified), and `reports/openapi.json`.
+
 ## Known Limitations
 
 - Clean digital synthetic salary-slip PDFs (`100` Day 13 slips) represent an upper bound for extraction (`100.00%`); scanned documents, noisy OCR, tilted phone photos, and handwritten slips remain untested.
@@ -81,17 +83,30 @@ An AI-assisted loan underwriting prototype that verifies applicant documents, pr
 
 Note: Frozen Day 14 extraction (`models/.extraction_eval_done`), Day 16 official `v1.0` RAG (`reports/rag_results.json`), Day 17 verify (`models/.verify_eval_done`), and Day 18 adversarial QA locks (`models/.agent_tests_frozen`) must not be re-run without clearing explicit audit locks; `audit_phase3.py` replays cached embeddings and saved results without spending LLM quota.
 
-## FastAPI Service (Day 19 Local Prototype — No Auth)
+## Run It Locally (Day 20 API Service)
 
-> **DO NOT DEPLOY:** No authentication, user login, or rate limiting exists yet (planned for Day 20). Bind strictly to `127.0.0.1` and **run with `--workers 1`** because `CHECKPOINT_BACKEND=sqlite` (`SqliteSaver`) is single-process only.
+> **Demo Prototype Only (`DEMO_MODE=true`):** Serves strictly synthetic demo applications and documents (`"SYNTHETIC DOCUMENT - DEMO ONLY"`). Passwords are created interactively via `getpass` using `python -m api.manage` and never passed as CLI arguments or env vars. Run with `--workers 1` when using SQLite (`CHECKPOINT_BACKEND=postgres` supports Postgres persistence across restarts).
+
+1. **Required / Supported Environment Variables** (see `.env.example`, never commit `.env`):
+   - Secrets & DB: `DATABASE_URL`, `GEMINI_API_KEY`, `JWT_SECRET` (minimum `32` characters)
+   - Backends & Storage: `DB_SCHEMA` (default `app`), `REPOSITORY_BACKEND` (`postgres`), `CHECKPOINT_BACKEND` (`postgres`), `DEMO_MODE` (`true`), `UPLOAD_DIR` (`api_uploads`)
+   - Auth & Limits: `JWT_TTL_MINUTES` (`30`), `TRUST_PROXY` (`false`), `DOCS_ENABLED` (`true`), `CORS_ORIGINS`, `MAX_CONCURRENT_SCORING` (`2`), `RATE_LIMIT_LOGIN_PER_MIN` (`5`), `RATE_LIMIT_UNAUTH_PER_MIN` (`30`), `RATE_LIMIT_AUTH_PER_MIN` (`120`), `RATE_LIMIT_SCORE_PER_MIN` (`6`), `RATE_LIMIT_UPLOAD_PER_MIN` (`10`)
+
+2. **Initialize Schema, Create an Officer, and Start Uvicorn:**
 
 ```powershell
-# Start local API (single worker, localhost only, demo-mode uploads enabled)
+# 1. Apply Postgres schema migrations and LangGraph checkpointer tables inside DB_SCHEMA
+.\.venv\Scripts\python.exe -m api.manage migrate
+
+# 2. Create an officer account interactively (prompts password cleanly via getpass)
+.\.venv\Scripts\python.exe -m api.manage create-officer --username officer1 --role officer
+
+# 3. Start the API server (--workers 1 required for sqlite; optional for postgres single-instance dev)
 .\.venv\Scripts\python.exe -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --workers 1
 
-# Run live smoke test and export OpenAPI schema
+# 4. Run live temporary-schema smoke test or export OpenAPI JSON
 .\.venv\Scripts\python.exe -m api.smoke
 .\.venv\Scripts\python.exe -m api.export_openapi
 ```
 
-See [reports/api_design.md](reports/api_design.md) and [reports/api_smoke.md](reports/api_smoke.md) for endpoint contracts, status transitions, and live measurements.
+See [reports/db_schema.md](reports/db_schema.md), [reports/security_design.md](reports/security_design.md), [reports/api_design.md](reports/api_design.md), and [reports/api_smoke_day20.md](reports/api_smoke_day20.md) for schema contracts, threat model, role matrix, and live measurements.

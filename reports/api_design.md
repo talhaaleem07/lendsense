@@ -81,7 +81,31 @@ Invalid transitions raise `409 invalid_state` containing `current_status`, `atte
 - Identical `(document_sha256, policy_version, model_hash)` in `pending_review` returns the persisted result with `X-Cache: hit` unless `force=true`.
 - LLM failures inside `extract`, `policy`, or `memo` degrade inside the LangGraph agent (`needs_review` / TF-IDF / template memo fallback) and record sanitized diagnostics in `ScoreResult.errors`. The API never alters model probabilities and passes the 4 documented `v1.1` policy behaviors through unchanged.
 
-## 7. Deliberately Deferred to Day 20 & Known Limitations
+## 7. Deliberately Deferred to Day 20 & Known Limitations (Historical Day 19 Note)
 
-- **Deferred to Day 20:** User authentication / JWT (`authenticated_officer` dependency hook already wired in `api/deps.py`; `DecisionRequest.officer_id` marked `deprecated=True`), `429` rate limiting (`RateLimitError` reserved), `PostgresRepository` (implementing `Repository` Protocol) + `PostgresSaver` (`CHECKPOINT_BACKEND=postgres`), and Docker packaging.
-- **Known Limitations:** Single-process SQLite storage (`models/api.sqlite`, `models/agent_checkpoints.sqlite`), ephemeral local disk uploads (`api_uploads/`), no auth/rate-limiting (must not be deployed publicly), free-tier Gemini RPM/daily quotas, and synthetic demo documents only.
+- **Deferred from Day 19:** User authentication / JWT, `429` rate limiting, `PostgresRepository`, and `PostgresSaver` (implemented in Day 20 below).
+- **Single-process SQLite mode:** When running locally with `CHECKPOINT_BACKEND=sqlite`, always pass `--workers 1` (`WEB_CONCURRENCY` / `UVICORN_WORKERS <= 1` is enforced at startup).
+
+---
+
+## 8. Day 20 Updates: Postgres Persistence, JWT Auth, RBAC, Rate Limiting & Tamper-Evident Audit
+
+### 8.1 Persistence & Ephemeral-Disk Architecture
+- **`PostgresRepository` (`api/repository.py`) & SQL Migrations (`api/migrations/001_init.sql`):** Stores officers, revoked JWTs, applications, PDF bytes (`bytea`), score results, decisions, and SHA-256 hash-chained audit logs inside `DB_SCHEMA` (default `app`, strictly never `public`). State transitions and `/score` claiming use `SELECT ... FOR UPDATE` transactions. See [db_schema.md](db_schema.md).
+- **`SchemaPostgresSaver` (`api/db.py`):** Isolates LangGraph checkpoints inside `DB_SCHEMA` via schema-qualified checkpoint SQL (avoiding session `SET search_path` issues under Neon PgBouncer transaction pooling), making `CHECKPOINT_BACKEND=postgres` the default when `DATABASE_URL` is set. Multi-worker deployments (`WEB_CONCURRENCY > 1`) are allowed under `postgres`, with a startup warning that sliding-window rate limits and `MAX_CONCURRENT_SCORING` remain per-process.
+- **Ephemeral Uploads (`api/storage.py`):** Uploaded PDFs live as Postgres `bytea` and are materialized transiently to UUID filenames under registered `UPLOAD_DIR` via `temp_slip_file()` only during scoring (`finally` unlinks the file; startup sweeps any stale `.pdf` leftovers).
+
+### 8.2 Additional Endpoints & Schema Changes (Day 20)
+
+| Method & Path | Auth / Role | Purpose | Key Status Codes |
+|---|---|---|---|
+| `POST /auth/login` | Public (IP + lockout gated) | Exchange username/password for HS256 Bearer JWT (`expires_in`, `officer_id`, `role`) | `200`, `401`, `422`, `429` (`Retry-After`) |
+| `GET /auth/me` | Any active JWT | Return current authenticated officer identity | `200`, `401` |
+| `POST /auth/logout` | Any active JWT | Revoke current JWT `jti` in `revoked_tokens` and in-memory cache | `200`, `401` |
+| `GET /applications/{id}/audit` | `officer` / `senior_officer` | Return tamper-evident audit events scoped to `application_id` | `200`, `401`, `403`, `404` |
+| `GET /admin/audit/verify` | `admin` only | Verify full `audit_log` SHA-256 chain integrity (returns status/broken `seq`, never raw entries) | `200`, `401`, `403` |
+
+- **Removed Body Spoofing Vector:** `DecisionRequest` (`api/schemas.py`) removed `officer_id` (`extra="forbid"` rejects any caller-supplied `officer_id` with `422 validation_error`). Both first and second reviewer identities come strictly from the verified Bearer JWT `sub`.
+- **RBAC Enforcement:** Policy-derived role matrix (`policy/lending_policy.md` Sections 8 & 10) enforced centrally in `require_underwriter`, `require_admin`, and `authorize_decision_submission` (`403 forbidden` on role violations). See [security_design.md](security_design.md).
+- **Security Headers & Docs Toggle:** Middleware adds `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on `/auth/*`, `/applications/*/review`, and `/admin/*`. `/docs`, `/redoc`, and `/openapi.json` are served only when `DOCS_ENABLED=true`.
+- **Management CLI (`python -m api.manage`):** Provides `migrate`, `create-officer`, `list-officers`, `deactivate-officer`, `reset-password`, `verify-audit`, and `purge-demo-data --yes-i-am-sure` (`DEMO_MODE=true` required), with `--schema` / `DB_SCHEMA` support and `getpass` password prompts.

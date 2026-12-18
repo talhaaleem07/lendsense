@@ -1,16 +1,33 @@
-"""Repository Protocol with InMemoryRepository and SqliteRepository implementations."""
+"""Repository Protocol with InMemory, Sqlite, and Postgres (Neon) implementations."""
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
 import threading
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol, TypeVar
+import zlib
 
+import psycopg
+from psycopg.rows import dict_row
+
+from api.audit import (
+    AuditEntry,
+    GENESIS_HASH,
+    canonical_audit_ts,
+    compute_audit_hash,
+    sanitize_audit_payload,
+)
+from api.db import is_connection_closed_error
 from api.errors import ConflictError, InvalidStateError, NotFoundError
+from api.migrations_runner import validate_schema_name
+from src.policy_store import DatabaseConnectionError, redact_db_secrets
+
+T = TypeVar("T")
 
 ALLOWED_TRANSITIONS: dict[str, tuple[str, ...]] = {
     "received": ("document_uploaded",),
@@ -38,6 +55,36 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def utc_now_dt() -> datetime:
+    """Return current UTC datetime."""
+    return datetime.now(timezone.utc)
+
+
+def _as_utc_dt(value: datetime | str | None) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    else:
+        dt = value
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+@dataclass
+class OfficerRecord:
+    id: str
+    username: str
+    password_hash: str
+    role: str
+    active: bool
+    failed_login_count: int
+    locked_until: str | None
+    created_at: str
+    last_login_at: str | None = None
+
+
 @dataclass
 class ApplicationRecord:
     application_id: str
@@ -53,6 +100,7 @@ class ApplicationRecord:
     client_reference: str | None
     created_at: str
     updated_at: str
+    created_by: str = "system"
     active_thread_id: str | None = None
     seq: int = 0
 
@@ -63,13 +111,14 @@ class DocumentRecord:
     application_id: str
     version: int
     original_filename: str
-    stored_path: str
     content_type: str
     size_bytes: int
     sha256: str
     page_count: int
     demo_marker_verified: bool
     uploaded_at: str
+    content: bytes = b""
+    uploaded_by: str = "system"
 
 
 @dataclass
@@ -84,6 +133,8 @@ class ScoreRecord:
     model_hash: str
     policy_version: str
     scored_at: str
+    document_id: str = ""
+    thresholds: dict[str, Any] | None = None
 
 
 @dataclass
@@ -102,6 +153,8 @@ class DecisionRecord:
     second_review: dict[str, Any] | None
     audit_id: str | None
     decided_at: str
+    score_result_id: str = ""
+    second_officer_id: str | None = None
 
 
 def _invalid_state(current: str, attempted: str, message: str) -> InvalidStateError:
@@ -117,8 +170,50 @@ def _invalid_state(current: str, attempted: str, message: str) -> InvalidStateEr
 
 
 class Repository(Protocol):
-    """Portable persistence interface for applications, documents, scores, and decisions."""
+    """Portable persistence interface across InMemory, Sqlite, and Postgres backends."""
 
+    # Officers & auth
+    def create_officer(self, officer: OfficerRecord) -> OfficerRecord:
+        ...
+
+    def get_officer_by_username(self, username: str) -> OfficerRecord | None:
+        ...
+
+    def get_officer_by_id(self, officer_id: str) -> OfficerRecord | None:
+        ...
+
+    def list_officers(self) -> list[OfficerRecord]:
+        ...
+
+    def deactivate_officer(self, username: str) -> OfficerRecord:
+        ...
+
+    def update_officer_password(self, username: str, password_hash: str) -> OfficerRecord:
+        ...
+
+    def record_failed_login(
+        self,
+        username: str,
+        *,
+        now: datetime,
+        max_failures: int = 5,
+        lock_minutes: int = 15,
+    ) -> OfficerRecord | None:
+        ...
+
+    def record_successful_login(self, officer_id: str, *, now: datetime) -> None:
+        ...
+
+    def revoke_token(self, *, jti: str, officer_id: str, expires_at: datetime) -> None:
+        ...
+
+    def is_token_revoked(self, jti: str) -> bool:
+        ...
+
+    def purge_expired_revocations(self, *, now: datetime) -> int:
+        ...
+
+    # Applications, documents, scores, decisions
     def create_application(self, record: ApplicationRecord) -> ApplicationRecord:
         ...
 
@@ -175,21 +270,152 @@ class Repository(Protocol):
     def get_latest_decision(self, application_id: str) -> DecisionRecord | None:
         ...
 
+    # Tamper-evident audit log & demo purge
+    def append_audit_event(
+        self,
+        *,
+        actor: str,
+        action: str,
+        entity: str,
+        entity_id: str,
+        request_id: str,
+        payload: dict[str, Any],
+        ts: datetime | None = None,
+    ) -> AuditEntry:
+        ...
+
+    def list_audit_events(
+        self,
+        *,
+        entity: str | None = None,
+        entity_id: str | None = None,
+    ) -> list[AuditEntry]:
+        ...
+
+    def purge_demo_data(self) -> list[str]:
+        ...
+
     def close(self) -> None:
         ...
 
 
 class InMemoryRepository:
-    """Thread-safe in-memory repository for offline FastAPI unit/integration tests."""
+    """Thread-safe in-memory repository for offline tests."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._seq = 0
+        self._officers: dict[str, OfficerRecord] = {}
+        self._revoked: dict[str, datetime] = {}
         self._apps: dict[str, ApplicationRecord] = {}
         self._docs: dict[str, list[DocumentRecord]] = {}
         self._scores: dict[str, list[ScoreRecord]] = {}
         self._decisions: dict[str, list[DecisionRecord]] = {}
+        self._audit: list[AuditEntry] = []
 
+    # --- Officers & auth ---
+    def create_officer(self, officer: OfficerRecord) -> OfficerRecord:
+        with self._lock:
+            if officer.id in self._officers:
+                raise ConflictError(f"Officer ID {officer.id!r} already exists.")
+            uname_low = officer.username.strip().lower()
+            if any(o.username.strip().lower() == uname_low for o in self._officers.values()):
+                raise ConflictError(f"Officer username {officer.username!r} already exists.")
+            stored = replace(officer)
+            self._officers[stored.id] = stored
+            return replace(stored)
+
+    def get_officer_by_username(self, username: str) -> OfficerRecord | None:
+        low = username.strip().lower()
+        with self._lock:
+            for o in self._officers.values():
+                if o.username.strip().lower() == low:
+                    return replace(o)
+            return None
+
+    def get_officer_by_id(self, officer_id: str) -> OfficerRecord | None:
+        with self._lock:
+            o = self._officers.get(officer_id)
+            return replace(o) if o else None
+
+    def list_officers(self) -> list[OfficerRecord]:
+        with self._lock:
+            return sorted(
+                (replace(o) for o in self._officers.values()),
+                key=lambda x: (x.created_at, x.id),
+            )
+
+    def deactivate_officer(self, username: str) -> OfficerRecord:
+        low = username.strip().lower()
+        with self._lock:
+            for oid, o in self._officers.items():
+                if o.username.strip().lower() == low:
+                    o.active = False
+                    return replace(o)
+            raise NotFoundError(f"Officer {username!r} not found.")
+
+    def update_officer_password(self, username: str, password_hash: str) -> OfficerRecord:
+        low = username.strip().lower()
+        with self._lock:
+            for o in self._officers.values():
+                if o.username.strip().lower() == low:
+                    o.password_hash = password_hash
+                    o.failed_login_count = 0
+                    o.locked_until = None
+                    return replace(o)
+            raise NotFoundError(f"Officer {username!r} not found.")
+
+    def record_failed_login(
+        self,
+        username: str,
+        *,
+        now: datetime,
+        max_failures: int = 5,
+        lock_minutes: int = 15,
+    ) -> OfficerRecord | None:
+        low = username.strip().lower()
+        now_utc = _as_utc_dt(now) or utc_now_dt()
+        with self._lock:
+            for o in self._officers.values():
+                if o.username.strip().lower() == low:
+                    # If an earlier lock already expired, restart failure counter cleanly
+                    locked_dt = _as_utc_dt(o.locked_until)
+                    if locked_dt is not None and locked_dt <= now_utc:
+                        o.failed_login_count = 0
+                        o.locked_until = None
+                    o.failed_login_count += 1
+                    if o.failed_login_count >= max_failures:
+                        o.locked_until = (now_utc + timedelta(minutes=lock_minutes)).isoformat()
+                    return replace(o)
+            return None
+
+    def record_successful_login(self, officer_id: str, *, now: datetime) -> None:
+        now_utc = _as_utc_dt(now) or utc_now_dt()
+        with self._lock:
+            o = self._officers.get(officer_id)
+            if o is not None:
+                o.failed_login_count = 0
+                o.locked_until = None
+                o.last_login_at = now_utc.isoformat()
+
+    def revoke_token(self, *, jti: str, officer_id: str, expires_at: datetime) -> None:
+        exp_utc = _as_utc_dt(expires_at) or utc_now_dt()
+        with self._lock:
+            self._revoked[jti] = exp_utc
+
+    def is_token_revoked(self, jti: str) -> bool:
+        with self._lock:
+            return jti in self._revoked
+
+    def purge_expired_revocations(self, *, now: datetime) -> int:
+        now_utc = _as_utc_dt(now) or utc_now_dt()
+        with self._lock:
+            expired = [jti for jti, exp in self._revoked.items() if exp <= now_utc]
+            for jti in expired:
+                del self._revoked[jti]
+            return len(expired)
+
+    # --- Applications, docs, scores, decisions ---
     def create_application(self, record: ApplicationRecord) -> ApplicationRecord:
         with self._lock:
             if record.application_id in self._apps:
@@ -240,7 +466,6 @@ class InMemoryRepository:
             next_version = (docs[-1].version + 1) if docs else 1
             stored_doc = replace(doc, version=next_version)
             docs.append(stored_doc)
-            # Invalidate prior score(s) when a new document version arrives.
             for sc in self._scores[application_id]:
                 sc.is_current = False
             app.status = "document_uploaded"
@@ -317,19 +542,32 @@ class InMemoryRepository:
                 )
             for sc in self._scores[application_id]:
                 sc.is_current = False
-            stored = replace(score, is_current=True, payload=dict(score.payload))
+            stored = replace(
+                score,
+                is_current=True,
+                payload=dict(score.payload),
+                thresholds=dict(score.thresholds) if score.thresholds else None,
+            )
             self._scores[application_id].append(stored)
             app.status = new_status
             app.active_thread_id = stored.graph_thread_id
             app.updated_at = stored.scored_at
-            return replace(stored, payload=dict(stored.payload))
+            return replace(
+                stored,
+                payload=dict(stored.payload),
+                thresholds=dict(stored.thresholds) if stored.thresholds else None,
+            )
 
     def get_score_result(self, application_id: str) -> ScoreRecord | None:
         with self._lock:
             scores = self._scores.get(application_id) or []
             for sc in reversed(scores):
                 if sc.is_current:
-                    return replace(sc, payload=dict(sc.payload))
+                    return replace(
+                        sc,
+                        payload=dict(sc.payload),
+                        thresholds=dict(sc.thresholds) if sc.thresholds else None,
+                    )
             return None
 
     def update_status(self, application_id: str, new_status: str) -> ApplicationRecord:
@@ -398,12 +636,79 @@ class InMemoryRepository:
                 second_review=dict(d.second_review) if d.second_review else None,
             )
 
+    # --- Audit & purge ---
+    def append_audit_event(
+        self,
+        *,
+        actor: str,
+        action: str,
+        entity: str,
+        entity_id: str,
+        request_id: str,
+        payload: dict[str, Any],
+        ts: datetime | None = None,
+    ) -> AuditEntry:
+        clean_payload = sanitize_audit_payload(payload)
+        ts_str = canonical_audit_ts(ts or utc_now_dt())
+        with self._lock:
+            prev_hash = self._audit[-1].hash if self._audit else GENESIS_HASH
+            seq = len(self._audit) + 1
+            entry_hash = compute_audit_hash(
+                prev_hash,
+                ts=ts_str,
+                actor=actor,
+                action=action,
+                entity=entity,
+                entity_id=entity_id,
+                request_id=request_id,
+                payload=clean_payload,
+            )
+            entry = AuditEntry(
+                seq=seq,
+                ts=ts_str,
+                actor=actor,
+                action=action,
+                entity=entity,
+                entity_id=entity_id,
+                request_id=request_id,
+                payload=clean_payload,
+                prev_hash=prev_hash,
+                hash=entry_hash,
+            )
+            self._audit.append(entry)
+            return entry
+
+    def list_audit_events(
+        self,
+        *,
+        entity: str | None = None,
+        entity_id: str | None = None,
+    ) -> list[AuditEntry]:
+        with self._lock:
+            out: list[AuditEntry] = []
+            for e in self._audit:
+                if entity is not None and e.entity != entity:
+                    continue
+                if entity_id is not None and e.entity_id != entity_id:
+                    continue
+                out.append(e)
+            return out
+
+    def purge_demo_data(self) -> list[str]:
+        with self._lock:
+            app_ids = list(self._apps.keys())
+            self._apps.clear()
+            self._docs.clear()
+            self._scores.clear()
+            self._decisions.clear()
+            return app_ids
+
     def close(self) -> None:
         return None
 
 
 class SqliteRepository:
-    """Portable SQLite repository (models/api.sqlite) compatible with Day 20 Postgres schema."""
+    """Local SQLite repository (models/api.sqlite) for single-process dev without Postgres."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
@@ -419,6 +724,25 @@ class SqliteRepository:
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS officers (
+                    id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    failed_login_count INTEGER NOT NULL DEFAULT 0,
+                    locked_until TEXT,
+                    created_at TEXT NOT NULL,
+                    last_login_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS revoked_tokens (
+                    jti TEXT PRIMARY KEY,
+                    officer_id TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    revoked_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS applications (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     application_id TEXT NOT NULL UNIQUE,
@@ -432,6 +756,7 @@ class SqliteRepository:
                     loan_term_months INTEGER NOT NULL,
                     model_inputs_json TEXT NOT NULL,
                     client_reference TEXT,
+                    created_by TEXT NOT NULL DEFAULT 'system',
                     active_thread_id TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -445,13 +770,15 @@ class SqliteRepository:
                     application_id TEXT NOT NULL,
                     version INTEGER NOT NULL,
                     original_filename TEXT NOT NULL,
-                    stored_path TEXT NOT NULL,
                     content_type TEXT NOT NULL,
                     size_bytes INTEGER NOT NULL,
                     sha256 TEXT NOT NULL,
                     page_count INTEGER NOT NULL,
                     demo_marker_verified INTEGER NOT NULL,
+                    content BLOB NOT NULL,
+                    uploaded_by TEXT NOT NULL DEFAULT 'system',
                     uploaded_at TEXT NOT NULL,
+                    UNIQUE (application_id, version),
                     FOREIGN KEY (application_id) REFERENCES applications (application_id)
                 );
 
@@ -461,6 +788,7 @@ class SqliteRepository:
                 CREATE TABLE IF NOT EXISTS scores (
                     score_id TEXT PRIMARY KEY,
                     application_id TEXT NOT NULL,
+                    document_id TEXT NOT NULL DEFAULT '',
                     document_version INTEGER NOT NULL,
                     document_sha256 TEXT NOT NULL,
                     graph_thread_id TEXT NOT NULL,
@@ -468,6 +796,7 @@ class SqliteRepository:
                     payload_json TEXT NOT NULL,
                     model_hash TEXT NOT NULL,
                     policy_version TEXT NOT NULL,
+                    thresholds_json TEXT NOT NULL DEFAULT '{}',
                     scored_at TEXT NOT NULL,
                     FOREIGN KEY (application_id) REFERENCES applications (application_id)
                 );
@@ -479,11 +808,13 @@ class SqliteRepository:
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     decision_id TEXT NOT NULL UNIQUE,
                     application_id TEXT NOT NULL,
+                    score_result_id TEXT NOT NULL DEFAULT '',
                     graph_thread_id TEXT NOT NULL,
                     status TEXT NOT NULL,
                     action TEXT NOT NULL,
                     reason TEXT NOT NULL,
                     officer_id TEXT NOT NULL,
+                    second_officer_id TEXT,
                     requires_second_review INTEGER NOT NULL,
                     pending_stage TEXT,
                     final_action TEXT,
@@ -496,9 +827,36 @@ class SqliteRepository:
 
                 CREATE INDEX IF NOT EXISTS idx_decisions_app_seq
                     ON decisions (application_id, seq DESC);
+
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    entity TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    prev_hash TEXT NOT NULL,
+                    hash TEXT NOT NULL
+                );
                 """
             )
             self._conn.commit()
+
+    @staticmethod
+    def _row_to_officer(row: sqlite3.Row) -> OfficerRecord:
+        return OfficerRecord(
+            id=row["id"],
+            username=row["username"],
+            password_hash=row["password_hash"],
+            role=row["role"],
+            active=bool(row["active"]),
+            failed_login_count=int(row["failed_login_count"]),
+            locked_until=row["locked_until"],
+            created_at=row["created_at"],
+            last_login_at=row["last_login_at"],
+        )
 
     @staticmethod
     def _row_to_app(row: sqlite3.Row) -> ApplicationRecord:
@@ -516,6 +874,7 @@ class SqliteRepository:
             client_reference=row["client_reference"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            created_by=row["created_by"],
             active_thread_id=row["active_thread_id"],
             seq=int(row["seq"]),
         )
@@ -527,13 +886,14 @@ class SqliteRepository:
             application_id=row["application_id"],
             version=int(row["version"]),
             original_filename=row["original_filename"],
-            stored_path=row["stored_path"],
             content_type=row["content_type"],
             size_bytes=int(row["size_bytes"]),
             sha256=row["sha256"],
             page_count=int(row["page_count"]),
             demo_marker_verified=bool(row["demo_marker_verified"]),
             uploaded_at=row["uploaded_at"],
+            content=bytes(row["content"]),
+            uploaded_by=row["uploaded_by"],
         )
 
     @staticmethod
@@ -549,6 +909,8 @@ class SqliteRepository:
             model_hash=row["model_hash"],
             policy_version=row["policy_version"],
             scored_at=row["scored_at"],
+            document_id=row["document_id"],
+            thresholds=json.loads(row["thresholds_json"]) if row["thresholds_json"] else None,
         )
 
     @staticmethod
@@ -568,8 +930,183 @@ class SqliteRepository:
             second_review=json.loads(row["second_review_json"]) if row["second_review_json"] else None,
             audit_id=row["audit_id"],
             decided_at=row["decided_at"],
+            score_result_id=row["score_result_id"],
+            second_officer_id=row["second_officer_id"],
         )
 
+    # --- Officers & auth ---
+    def create_officer(self, officer: OfficerRecord) -> OfficerRecord:
+        with self._lock:
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO officers (
+                        id, username, password_hash, role, active,
+                        failed_login_count, locked_until, created_at, last_login_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        officer.id,
+                        officer.username,
+                        officer.password_hash,
+                        officer.role,
+                        1 if officer.active else 0,
+                        officer.failed_login_count,
+                        officer.locked_until,
+                        officer.created_at,
+                        officer.last_login_at,
+                    ),
+                )
+                self._conn.commit()
+                return replace(officer)
+            except sqlite3.IntegrityError:
+                self._conn.rollback()
+                raise ConflictError("Officer already exists.") from None
+
+    def get_officer_by_username(self, username: str) -> OfficerRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM officers WHERE lower(username) = lower(?)",
+                (username.strip(),),
+            ).fetchone()
+            return self._row_to_officer(row) if row is not None else None
+
+    def get_officer_by_id(self, officer_id: str) -> OfficerRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM officers WHERE id = ?",
+                (officer_id,),
+            ).fetchone()
+            return self._row_to_officer(row) if row is not None else None
+
+    def list_officers(self) -> list[OfficerRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM officers ORDER BY created_at ASC, id ASC"
+            ).fetchall()
+            return [self._row_to_officer(r) for r in rows]
+
+    def deactivate_officer(self, username: str) -> OfficerRecord:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE officers SET active = 0 WHERE lower(username) = lower(?)",
+                (username.strip(),),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise NotFoundError(f"Officer {username!r} not found.")
+            row = self._conn.execute(
+                "SELECT * FROM officers WHERE lower(username) = lower(?)",
+                (username.strip(),),
+            ).fetchone()
+            return self._row_to_officer(row)
+
+    def update_officer_password(self, username: str, password_hash: str) -> OfficerRecord:
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE officers
+                SET password_hash = ?, failed_login_count = 0, locked_until = NULL
+                WHERE lower(username) = lower(?)
+                """,
+                (password_hash, username.strip()),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise NotFoundError(f"Officer {username!r} not found.")
+            row = self._conn.execute(
+                "SELECT * FROM officers WHERE lower(username) = lower(?)",
+                (username.strip(),),
+            ).fetchone()
+            return self._row_to_officer(row)
+
+    def record_failed_login(
+        self,
+        username: str,
+        *,
+        now: datetime,
+        max_failures: int = 5,
+        lock_minutes: int = 15,
+    ) -> OfficerRecord | None:
+        now_utc = _as_utc_dt(now) or utc_now_dt()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM officers WHERE lower(username) = lower(?)",
+                (username.strip(),),
+            ).fetchone()
+            if row is None:
+                return None
+            count = int(row["failed_login_count"])
+            locked_dt = _as_utc_dt(row["locked_until"])
+            if locked_dt is not None and locked_dt <= now_utc:
+                count = 0
+                prev_locked = None
+            else:
+                prev_locked = row["locked_until"]
+            count += 1
+            new_locked = (
+                (now_utc + timedelta(minutes=lock_minutes)).isoformat()
+                if count >= max_failures
+                else prev_locked
+            )
+            self._conn.execute(
+                "UPDATE officers SET failed_login_count = ?, locked_until = ? WHERE id = ?",
+                (count, new_locked, row["id"]),
+            )
+            self._conn.commit()
+            updated = self._conn.execute("SELECT * FROM officers WHERE id = ?", (row["id"],)).fetchone()
+            return self._row_to_officer(updated)
+
+    def record_successful_login(self, officer_id: str, *, now: datetime) -> None:
+        now_utc = _as_utc_dt(now) or utc_now_dt()
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE officers
+                SET failed_login_count = 0, locked_until = NULL, last_login_at = ?
+                WHERE id = ?
+                """,
+                (now_utc.isoformat(), officer_id),
+            )
+            self._conn.commit()
+
+    def revoke_token(self, *, jti: str, officer_id: str, expires_at: datetime) -> None:
+        exp_utc = _as_utc_dt(expires_at) or utc_now_dt()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR IGNORE INTO revoked_tokens (jti, officer_id, expires_at, revoked_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (jti, officer_id, exp_utc.isoformat(), utc_now_iso()),
+            )
+            self._conn.commit()
+
+    def is_token_revoked(self, jti: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM revoked_tokens WHERE jti = ?",
+                (jti,),
+            ).fetchone()
+            return row is not None
+
+    def purge_expired_revocations(self, *, now: datetime) -> int:
+        now_utc = _as_utc_dt(now) or utc_now_dt()
+        with self._lock:
+            rows = self._conn.execute("SELECT jti, expires_at FROM revoked_tokens").fetchall()
+            expired = [
+                r["jti"] for r in rows if (_as_utc_dt(r["expires_at"]) or now_utc) <= now_utc
+            ]
+            if expired:
+                placeholders = ",".join("?" for _ in expired)
+                self._conn.execute(
+                    f"DELETE FROM revoked_tokens WHERE jti IN ({placeholders})",
+                    expired,
+                )
+                self._conn.commit()
+            return len(expired)
+
+    # --- Applications, docs, scores, decisions ---
     def create_application(self, record: ApplicationRecord) -> ApplicationRecord:
         with self._lock:
             try:
@@ -578,9 +1115,9 @@ class SqliteRepository:
                     INSERT INTO applications (
                         application_id, status, full_name, employer_name, designation,
                         employment_years, declared_monthly_income, requested_loan_amount,
-                        loan_term_months, model_inputs_json, client_reference,
+                        loan_term_months, model_inputs_json, client_reference, created_by,
                         active_thread_id, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         record.application_id,
@@ -594,6 +1131,7 @@ class SqliteRepository:
                         record.loan_term_months,
                         json.dumps(record.model_inputs, sort_keys=True),
                         record.client_reference,
+                        record.created_by,
                         record.active_thread_id,
                         record.created_at,
                         record.updated_at,
@@ -672,21 +1210,23 @@ class SqliteRepository:
             self._conn.execute(
                 """
                 INSERT INTO documents (
-                    document_id, application_id, version, original_filename, stored_path,
-                    content_type, size_bytes, sha256, page_count, demo_marker_verified, uploaded_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    document_id, application_id, version, original_filename,
+                    content_type, size_bytes, sha256, page_count, demo_marker_verified,
+                    content, uploaded_by, uploaded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     stored.document_id,
                     stored.application_id,
                     stored.version,
                     stored.original_filename,
-                    stored.stored_path,
                     stored.content_type,
                     stored.size_bytes,
                     stored.sha256,
                     stored.page_count,
                     1 if stored.demo_marker_verified else 0,
+                    sqlite3.Binary(stored.content),
+                    stored.uploaded_by,
                     stored.uploaded_at,
                 ),
             )
@@ -816,20 +1356,22 @@ class SqliteRepository:
             self._conn.execute(
                 """
                 INSERT INTO scores (
-                    score_id, application_id, document_version, document_sha256,
+                    score_id, application_id, document_id, document_version, document_sha256,
                     graph_thread_id, is_current, payload_json, model_hash,
-                    policy_version, scored_at
-                ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+                    policy_version, thresholds_json, scored_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
                 """,
                 (
                     score.score_id,
                     score.application_id,
+                    score.document_id,
                     score.document_version,
                     score.document_sha256,
                     score.graph_thread_id,
                     json.dumps(score.payload, ensure_ascii=False),
                     score.model_hash,
                     score.policy_version,
+                    json.dumps(score.thresholds or {}, ensure_ascii=False),
                     score.scored_at,
                 ),
             )
@@ -842,7 +1384,12 @@ class SqliteRepository:
                 (new_status, score.graph_thread_id, score.scored_at, application_id),
             )
             self._conn.commit()
-            return replace(score, is_current=True, payload=dict(score.payload))
+            return replace(
+                score,
+                is_current=True,
+                payload=dict(score.payload),
+                thresholds=dict(score.thresholds) if score.thresholds else None,
+            )
 
     def get_score_result(self, application_id: str) -> ScoreRecord | None:
         with self._lock:
@@ -914,20 +1461,22 @@ class SqliteRepository:
             self._conn.execute(
                 """
                 INSERT INTO decisions (
-                    decision_id, application_id, graph_thread_id, status, action,
-                    reason, officer_id, requires_second_review, pending_stage,
+                    decision_id, application_id, score_result_id, graph_thread_id, status, action,
+                    reason, officer_id, second_officer_id, requires_second_review, pending_stage,
                     final_action, first_review_json, second_review_json,
                     audit_id, decided_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     decision.decision_id,
                     decision.application_id,
+                    decision.score_result_id,
                     decision.graph_thread_id,
                     new_status,
                     decision.action,
                     decision.reason,
                     decision.officer_id,
+                    decision.second_officer_id,
                     1 if decision.requires_second_review else 0,
                     decision.pending_stage,
                     decision.final_action,
@@ -962,6 +1511,1087 @@ class SqliteRepository:
             ).fetchone()
             return self._row_to_decision(row) if row is not None else None
 
+    def append_audit_event(
+        self,
+        *,
+        actor: str,
+        action: str,
+        entity: str,
+        entity_id: str,
+        request_id: str,
+        payload: dict[str, Any],
+        ts: datetime | None = None,
+    ) -> AuditEntry:
+        clean_payload = sanitize_audit_payload(payload)
+        ts_str = canonical_audit_ts(ts or utc_now_dt())
+        with self._lock:
+            prev_row = self._conn.execute(
+                "SELECT hash FROM audit_log ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            prev_hash = str(prev_row["hash"]) if prev_row is not None else GENESIS_HASH
+            entry_hash = compute_audit_hash(
+                prev_hash,
+                ts=ts_str,
+                actor=actor,
+                action=action,
+                entity=entity,
+                entity_id=entity_id,
+                request_id=request_id,
+                payload=clean_payload,
+            )
+            cur = self._conn.execute(
+                """
+                INSERT INTO audit_log (ts, actor, action, entity, entity_id, request_id, payload_json, prev_hash, hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts_str,
+                    actor,
+                    action,
+                    entity,
+                    entity_id,
+                    request_id,
+                    json.dumps(clean_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False),
+                    prev_hash,
+                    entry_hash,
+                ),
+            )
+            self._conn.commit()
+            return AuditEntry(
+                seq=int(cur.lastrowid or 0),
+                ts=ts_str,
+                actor=actor,
+                action=action,
+                entity=entity,
+                entity_id=entity_id,
+                request_id=request_id,
+                payload=clean_payload,
+                prev_hash=prev_hash,
+                hash=entry_hash,
+            )
+
+    def list_audit_events(
+        self,
+        *,
+        entity: str | None = None,
+        entity_id: str | None = None,
+    ) -> list[AuditEntry]:
+        with self._lock:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if entity is not None:
+                clauses.append("entity = ?")
+                params.append(entity)
+            if entity_id is not None:
+                clauses.append("entity_id = ?")
+                params.append(entity_id)
+            where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            rows = self._conn.execute(
+                f"SELECT * FROM audit_log {where} ORDER BY seq ASC",
+                params,
+            ).fetchall()
+            return [
+                AuditEntry(
+                    seq=int(r["seq"]),
+                    ts=str(r["ts"]),
+                    actor=str(r["actor"]),
+                    action=str(r["action"]),
+                    entity=str(r["entity"]),
+                    entity_id=str(r["entity_id"]),
+                    request_id=str(r["request_id"]),
+                    payload=json.loads(r["payload_json"]),
+                    prev_hash=str(r["prev_hash"]),
+                    hash=str(r["hash"]),
+                )
+                for r in rows
+            ]
+
+    def purge_demo_data(self) -> list[str]:
+        with self._lock:
+            app_rows = self._conn.execute("SELECT application_id FROM applications").fetchall()
+            app_ids = [str(r["application_id"]) for r in app_rows]
+            self._conn.execute("DELETE FROM decisions")
+            self._conn.execute("DELETE FROM scores")
+            self._conn.execute("DELETE FROM documents")
+            self._conn.execute("DELETE FROM applications")
+            self._conn.commit()
+            return app_ids
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+
+class PostgresRepository:
+    """Pooled Neon Postgres repository scoped to a validated schema (`app`, `test_*`, `smoke_*`)."""
+
+    def __init__(
+        self,
+        *,
+        pool: Any,
+        schema: str = "app",
+        owns_pool: bool = False,
+    ) -> None:
+        self.schema = validate_schema_name(schema)
+        self._pool = pool
+        self._owns_pool = owns_pool
+        self._audit_lock_key = zlib.crc32(f"lendsense_audit:{self.schema}".encode("utf-8")) & 0x7FFFFFFF
+
+    def _run_with_conn_retry(self, fn: Callable[[psycopg.Connection[Any]], T]) -> T:
+        """Acquire a pooled connection and retry once on closed-connection errors before commit."""
+        for attempt in range(2):
+            try:
+                with self._pool.connection() as conn:
+                    conn.row_factory = dict_row
+                    if getattr(conn, "closed", False) or getattr(conn, "broken", False):
+                        with suppress(Exception):
+                            conn.close()
+                        raise psycopg.OperationalError("Pooled connection was already closed.")
+                    try:
+                        return fn(conn)
+                    except Exception as exc:
+                        if attempt == 0 and is_connection_closed_error(exc):
+                            with suppress(Exception):
+                                conn.close()
+                            raise _RetryableClosedConn() from exc
+                        raise
+            except _RetryableClosedConn:
+                continue
+            except Exception as exc:
+                if attempt == 0 and is_connection_closed_error(exc):
+                    continue
+                if isinstance(exc, (NotFoundError, ConflictError, InvalidStateError, ValueError)):
+                    raise
+                safe_msg = redact_db_secrets(str(exc))
+                raise DatabaseConnectionError(
+                    f"Postgres repository error ({type(exc).__name__}): {safe_msg}"
+                ) from None
+        raise DatabaseConnectionError("Postgres repository retry exhausted.")
+
+    @staticmethod
+    def _row_to_officer(row: dict[str, Any]) -> OfficerRecord:
+        return OfficerRecord(
+            id=str(row["id"]),
+            username=str(row["username"]),
+            password_hash=str(row["password_hash"]),
+            role=str(row["role"]),
+            active=bool(row["active"]),
+            failed_login_count=int(row["failed_login_count"]),
+            locked_until=_as_utc_dt(row["locked_until"]).isoformat() if row["locked_until"] else None,
+            created_at=_as_utc_dt(row["created_at"]).isoformat() if row["created_at"] else utc_now_iso(),
+            last_login_at=_as_utc_dt(row["last_login_at"]).isoformat() if row["last_login_at"] else None,
+        )
+
+    @staticmethod
+    def _row_to_app(row: dict[str, Any]) -> ApplicationRecord:
+        mi = row["model_inputs"]
+        if isinstance(mi, str):
+            mi = json.loads(mi)
+        return ApplicationRecord(
+            application_id=str(row["id"]),
+            status=str(row["status"]),
+            full_name=str(row["full_name"]),
+            employer_name=str(row["employer_name"]),
+            designation=str(row["designation"]) if row["designation"] is not None else None,
+            employment_years=float(row["employment_years"]),
+            declared_monthly_income=int(row["declared_monthly_income"]),
+            requested_loan_amount=int(row["requested_loan_amount"]),
+            loan_term_months=int(row["loan_term_months"]),
+            model_inputs=dict(mi or {}),
+            client_reference=str(row["client_reference"]) if row["client_reference"] is not None else None,
+            created_at=_as_utc_dt(row["created_at"]).isoformat() if row["created_at"] else utc_now_iso(),
+            updated_at=_as_utc_dt(row["updated_at"]).isoformat() if row["updated_at"] else utc_now_iso(),
+            created_by=str(row["created_by"]),
+            active_thread_id=str(row["active_thread_id"]) if row["active_thread_id"] is not None else None,
+            seq=int(row["seq"]),
+        )
+
+    @staticmethod
+    def _row_to_doc(row: dict[str, Any]) -> DocumentRecord:
+        return DocumentRecord(
+            document_id=str(row["id"]),
+            application_id=str(row["application_id"]),
+            version=int(row["version"]),
+            original_filename=str(row["filename_sanitized"]),
+            content_type="application/pdf",
+            size_bytes=int(row["size_bytes"]),
+            sha256=str(row["sha256"]),
+            page_count=int(row["page_count"]),
+            demo_marker_verified=bool(row["demo_marker_verified"]),
+            uploaded_at=_as_utc_dt(row["uploaded_at"]).isoformat() if row["uploaded_at"] else utc_now_iso(),
+            content=bytes(row["content"]),
+            uploaded_by=str(row["uploaded_by"]),
+        )
+
+    @staticmethod
+    def _row_to_score(row: dict[str, Any]) -> ScoreRecord:
+        payload = row["payload"]
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        thresholds = row["thresholds"]
+        if isinstance(thresholds, str):
+            thresholds = json.loads(thresholds)
+        return ScoreRecord(
+            score_id=str(row["id"]),
+            application_id=str(row["application_id"]),
+            document_id=str(row["document_id"]),
+            document_version=int(payload.get("document_version", 1)),
+            document_sha256=str(payload.get("document_sha256", "")),
+            graph_thread_id=str(row["graph_thread_id"]),
+            is_current=bool(row["is_current"]),
+            payload=dict(payload),
+            model_hash=str(row["model_sha256"]),
+            policy_version=str(row["policy_version"]),
+            thresholds=dict(thresholds) if thresholds else None,
+            scored_at=_as_utc_dt(row["created_at"]).isoformat() if row["created_at"] else str(payload.get("scored_at", "")),
+        )
+
+    @staticmethod
+    def _row_to_decision(row: dict[str, Any]) -> DecisionRecord:
+        fr = row["first_review"]
+        if isinstance(fr, str):
+            fr = json.loads(fr)
+        sr = row["second_review"]
+        if isinstance(sr, str):
+            sr = json.loads(sr)
+        return DecisionRecord(
+            decision_id=str(row["id"]),
+            application_id=str(row["application_id"]),
+            score_result_id=str(row["score_result_id"]),
+            graph_thread_id=str(row["graph_thread_id"]),
+            status=str(row["status_after"]),
+            action=str(row["action"]),
+            reason=str(row["reason"]),
+            officer_id=str(row["officer_id"]),
+            second_officer_id=str(row["second_officer_id"]) if row["second_officer_id"] is not None else None,
+            requires_second_review=bool(row["requires_second_review"]),
+            pending_stage=str(row["pending_stage"]) if row["pending_stage"] is not None else None,
+            final_action=str(row["final_action"]) if row["final_action"] is not None else None,
+            first_review=dict(fr) if fr else None,
+            second_review=dict(sr) if sr else None,
+            audit_id=str(row["audit_id"]) if row["audit_id"] is not None else None,
+            decided_at=_as_utc_dt(row["created_at"]).isoformat() if row["created_at"] else utc_now_iso(),
+        )
+
+    # --- Officers & auth ---
+    def create_officer(self, officer: OfficerRecord) -> OfficerRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> OfficerRecord:
+            try:
+                with conn.transaction():
+                    row = conn.execute(
+                        f"""
+                        INSERT INTO {s}.officers (
+                            id, username, password_hash, role, active,
+                            failed_login_count, locked_until, created_at, last_login_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        RETURNING *
+                        """,
+                        (
+                            officer.id,
+                            officer.username,
+                            officer.password_hash,
+                            officer.role,
+                            officer.active,
+                            officer.failed_login_count,
+                            _as_utc_dt(officer.locked_until),
+                            _as_utc_dt(officer.created_at) or utc_now_dt(),
+                            _as_utc_dt(officer.last_login_at),
+                        ),
+                    ).fetchone()
+                assert row is not None
+                return self._row_to_officer(row)
+            except psycopg.errors.UniqueViolation:
+                raise ConflictError("Officer already exists.") from None
+
+        return self._run_with_conn_retry(_op)
+
+    def get_officer_by_username(self, username: str) -> OfficerRecord | None:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> OfficerRecord | None:
+            row = conn.execute(
+                f"SELECT * FROM {s}.officers WHERE lower(username) = lower(%s)",
+                (username.strip(),),
+            ).fetchone()
+            return self._row_to_officer(row) if row is not None else None
+
+        return self._run_with_conn_retry(_op)
+
+    def get_officer_by_id(self, officer_id: str) -> OfficerRecord | None:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> OfficerRecord | None:
+            row = conn.execute(
+                f"SELECT * FROM {s}.officers WHERE id = %s",
+                (officer_id,),
+            ).fetchone()
+            return self._row_to_officer(row) if row is not None else None
+
+        return self._run_with_conn_retry(_op)
+
+    def list_officers(self) -> list[OfficerRecord]:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> list[OfficerRecord]:
+            rows = conn.execute(
+                f"SELECT * FROM {s}.officers ORDER BY created_at ASC, id ASC"
+            ).fetchall()
+            return [self._row_to_officer(r) for r in rows]
+
+        return self._run_with_conn_retry(_op)
+
+    def deactivate_officer(self, username: str) -> OfficerRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> OfficerRecord:
+            with conn.transaction():
+                row = conn.execute(
+                    f"""
+                    UPDATE {s}.officers
+                    SET active = FALSE
+                    WHERE lower(username) = lower(%s)
+                    RETURNING *
+                    """,
+                    (username.strip(),),
+                ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Officer {username!r} not found.")
+            return self._row_to_officer(row)
+
+        return self._run_with_conn_retry(_op)
+
+    def update_officer_password(self, username: str, password_hash: str) -> OfficerRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> OfficerRecord:
+            with conn.transaction():
+                row = conn.execute(
+                    f"""
+                    UPDATE {s}.officers
+                    SET password_hash = %s, failed_login_count = 0, locked_until = NULL
+                    WHERE lower(username) = lower(%s)
+                    RETURNING *
+                    """,
+                    (password_hash, username.strip()),
+                ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Officer {username!r} not found.")
+            return self._row_to_officer(row)
+
+        return self._run_with_conn_retry(_op)
+
+    def record_failed_login(
+        self,
+        username: str,
+        *,
+        now: datetime,
+        max_failures: int = 5,
+        lock_minutes: int = 15,
+    ) -> OfficerRecord | None:
+        s = self.schema
+        now_utc = _as_utc_dt(now) or utc_now_dt()
+
+        def _op(conn: psycopg.Connection[Any]) -> OfficerRecord | None:
+            with conn.transaction():
+                row = conn.execute(
+                    f"SELECT * FROM {s}.officers WHERE lower(username) = lower(%s) FOR UPDATE",
+                    (username.strip(),),
+                ).fetchone()
+                if row is None:
+                    return None
+                count = int(row["failed_login_count"])
+                locked_dt = _as_utc_dt(row["locked_until"])
+                if locked_dt is not None and locked_dt <= now_utc:
+                    count = 0
+                    prev_locked = None
+                else:
+                    prev_locked = row["locked_until"]
+                count += 1
+                new_locked = (
+                    (now_utc + timedelta(minutes=lock_minutes))
+                    if count >= max_failures
+                    else prev_locked
+                )
+                updated = conn.execute(
+                    f"""
+                    UPDATE {s}.officers
+                    SET failed_login_count = %s, locked_until = %s
+                    WHERE id = %s
+                    RETURNING *
+                    """,
+                    (count, new_locked, row["id"]),
+                ).fetchone()
+            assert updated is not None
+            return self._row_to_officer(updated)
+
+        return self._run_with_conn_retry(_op)
+
+    def record_successful_login(self, officer_id: str, *, now: datetime) -> None:
+        s = self.schema
+        now_utc = _as_utc_dt(now) or utc_now_dt()
+
+        def _op(conn: psycopg.Connection[Any]) -> None:
+            with conn.transaction():
+                conn.execute(
+                    f"""
+                    UPDATE {s}.officers
+                    SET failed_login_count = 0, locked_until = NULL, last_login_at = %s
+                    WHERE id = %s
+                    """,
+                    (now_utc, officer_id),
+                )
+
+        self._run_with_conn_retry(_op)
+
+    def revoke_token(self, *, jti: str, officer_id: str, expires_at: datetime) -> None:
+        s = self.schema
+        exp_utc = _as_utc_dt(expires_at) or utc_now_dt()
+
+        def _op(conn: psycopg.Connection[Any]) -> None:
+            with conn.transaction():
+                conn.execute(
+                    f"""
+                    INSERT INTO {s}.revoked_tokens (jti, officer_id, expires_at)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (jti) DO NOTHING
+                    """,
+                    (jti, officer_id, exp_utc),
+                )
+
+        self._run_with_conn_retry(_op)
+
+    def is_token_revoked(self, jti: str) -> bool:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> bool:
+            row = conn.execute(
+                f"SELECT 1 FROM {s}.revoked_tokens WHERE jti = %s",
+                (jti,),
+            ).fetchone()
+            return row is not None
+
+        return self._run_with_conn_retry(_op)
+
+    def purge_expired_revocations(self, *, now: datetime) -> int:
+        s = self.schema
+        now_utc = _as_utc_dt(now) or utc_now_dt()
+
+        def _op(conn: psycopg.Connection[Any]) -> int:
+            with conn.transaction():
+                cur = conn.execute(
+                    f"DELETE FROM {s}.revoked_tokens WHERE expires_at <= %s",
+                    (now_utc,),
+                )
+                return int(cur.rowcount or 0)
+
+        return self._run_with_conn_retry(_op)
+
+    # --- Applications, docs, scores, decisions ---
+    def create_application(self, record: ApplicationRecord) -> ApplicationRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> ApplicationRecord:
+            try:
+                with conn.transaction():
+                    row = conn.execute(
+                        f"""
+                        INSERT INTO {s}.applications (
+                            id, client_reference, full_name, employer_name, designation,
+                            employment_years, declared_monthly_income, requested_loan_amount,
+                            loan_term_months, model_inputs, status, active_thread_id,
+                            created_by, created_at, updated_at
+                        ) VALUES (
+                            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s
+                        )
+                        RETURNING *
+                        """,
+                        (
+                            record.application_id,
+                            record.client_reference,
+                            record.full_name,
+                            record.employer_name,
+                            record.designation,
+                            record.employment_years,
+                            record.declared_monthly_income,
+                            record.requested_loan_amount,
+                            record.loan_term_months,
+                            json.dumps(record.model_inputs, sort_keys=True),
+                            record.status,
+                            record.active_thread_id,
+                            record.created_by,
+                            _as_utc_dt(record.created_at) or utc_now_dt(),
+                            _as_utc_dt(record.updated_at) or utc_now_dt(),
+                        ),
+                    ).fetchone()
+                assert row is not None
+                return self._row_to_app(row)
+            except psycopg.errors.UniqueViolation:
+                raise ConflictError(f"Application {record.application_id} already exists.") from None
+
+        return self._run_with_conn_retry(_op)
+
+    def get_application(self, application_id: str) -> ApplicationRecord | None:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> ApplicationRecord | None:
+            row = conn.execute(
+                f"SELECT * FROM {s}.applications WHERE id = %s",
+                (application_id,),
+            ).fetchone()
+            return self._row_to_app(row) if row is not None else None
+
+        return self._run_with_conn_retry(_op)
+
+    def list_applications(
+        self,
+        *,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[ApplicationRecord], int]:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> tuple[list[ApplicationRecord], int]:
+            if status is not None:
+                cnt = conn.execute(
+                    f"SELECT COUNT(*) AS cnt FROM {s}.applications WHERE status = %s",
+                    (status,),
+                ).fetchone()
+                rows = conn.execute(
+                    f"""
+                    SELECT * FROM {s}.applications
+                    WHERE status = %s
+                    ORDER BY created_at DESC, seq DESC
+                    LIMIT %s OFFSET %s
+                    """,
+                    (status, limit, offset),
+                ).fetchall()
+            else:
+                cnt = conn.execute(
+                    f"SELECT COUNT(*) AS cnt FROM {s}.applications"
+                ).fetchone()
+                rows = conn.execute(
+                    f"""
+                    SELECT * FROM {s}.applications
+                    ORDER BY created_at DESC, seq DESC
+                    LIMIT %s OFFSET %s
+                    """,
+                    (limit, offset),
+                ).fetchall()
+            total = int(cnt["cnt"]) if cnt else 0
+            return [self._row_to_app(r) for r in rows], total
+
+        return self._run_with_conn_retry(_op)
+
+    def add_document(self, application_id: str, doc: DocumentRecord) -> DocumentRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> DocumentRecord:
+            with conn.transaction():
+                app_row = conn.execute(
+                    f"SELECT status FROM {s}.applications WHERE id = %s FOR UPDATE",
+                    (application_id,),
+                ).fetchone()
+                if app_row is None:
+                    raise NotFoundError(f"Application {application_id!r} not found.")
+                current_status = str(app_row["status"])
+                if "document_uploaded" not in ALLOWED_TRANSITIONS.get(current_status, ()):
+                    raise _invalid_state(
+                        current_status,
+                        "document_uploaded",
+                        f"Cannot upload document while application is in status {current_status!r}.",
+                    )
+                ver_row = conn.execute(
+                    f"SELECT COALESCE(MAX(version), 0) AS max_ver FROM {s}.documents WHERE application_id = %s",
+                    (application_id,),
+                ).fetchone()
+                next_version = int(ver_row["max_ver"]) + 1 if ver_row else 1
+                uploaded_dt = _as_utc_dt(doc.uploaded_at) or utc_now_dt()
+                inserted = conn.execute(
+                    f"""
+                    INSERT INTO {s}.documents (
+                        id, application_id, version, filename_sanitized, size_bytes,
+                        sha256, page_count, demo_marker_verified, content, uploaded_by, uploaded_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING *
+                    """,
+                    (
+                        doc.document_id,
+                        application_id,
+                        next_version,
+                        doc.original_filename,
+                        doc.size_bytes,
+                        doc.sha256,
+                        doc.page_count,
+                        doc.demo_marker_verified,
+                        psycopg.Binary(doc.content),
+                        doc.uploaded_by,
+                        uploaded_dt,
+                    ),
+                ).fetchone()
+                conn.execute(
+                    f"UPDATE {s}.score_results SET is_current = FALSE WHERE application_id = %s",
+                    (application_id,),
+                )
+                conn.execute(
+                    f"""
+                    UPDATE {s}.applications
+                    SET status = 'document_uploaded', active_thread_id = NULL, updated_at = %s
+                    WHERE id = %s
+                    """,
+                    (uploaded_dt, application_id),
+                )
+            assert inserted is not None
+            return self._row_to_doc(inserted)
+
+        return self._run_with_conn_retry(_op)
+
+    def get_latest_document(self, application_id: str) -> DocumentRecord | None:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> DocumentRecord | None:
+            row = conn.execute(
+                f"""
+                SELECT * FROM {s}.documents
+                WHERE application_id = %s
+                ORDER BY version DESC
+                LIMIT 1
+                """,
+                (application_id,),
+            ).fetchone()
+            return self._row_to_doc(row) if row is not None else None
+
+        return self._run_with_conn_retry(_op)
+
+    def claim_for_scoring(
+        self, application_id: str, *, allow_rescore: bool = False
+    ) -> tuple[ApplicationRecord, str]:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> tuple[ApplicationRecord, str]:
+            with conn.transaction():
+                app_row = conn.execute(
+                    f"SELECT * FROM {s}.applications WHERE id = %s FOR UPDATE",
+                    (application_id,),
+                ).fetchone()
+                if app_row is None:
+                    raise NotFoundError(f"Application {application_id!r} not found.")
+                current_status = str(app_row["status"])
+                if current_status == "scoring":
+                    raise ConflictError(
+                        "Application is already being scored.",
+                        details={
+                            "current_status": "scoring",
+                            "allowed_next_states": list(ALLOWED_TRANSITIONS["scoring"]),
+                        },
+                    )
+                has_doc = conn.execute(
+                    f"SELECT 1 FROM {s}.documents WHERE application_id = %s LIMIT 1",
+                    (application_id,),
+                ).fetchone()
+                if has_doc is None:
+                    raise _invalid_state(
+                        current_status,
+                        "scoring",
+                        "Cannot score application before a salary slip document is uploaded.",
+                    )
+                allowed_sources = (
+                    ("document_uploaded", "pending_review")
+                    if allow_rescore
+                    else ("document_uploaded",)
+                )
+                if current_status not in allowed_sources:
+                    raise _invalid_state(
+                        current_status,
+                        "scoring",
+                        f"Cannot score application in status {current_status!r}.",
+                    )
+                updated = conn.execute(
+                    f"""
+                    UPDATE {s}.applications
+                    SET status = 'scoring', updated_at = %s
+                    WHERE id = %s
+                    RETURNING *
+                    """,
+                    (utc_now_dt(), application_id),
+                ).fetchone()
+            assert updated is not None
+            return self._row_to_app(updated), current_status
+
+        return self._run_with_conn_retry(_op)
+
+    def release_scoring_claim(self, application_id: str, restore_status: str) -> None:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> None:
+            with conn.transaction():
+                conn.execute(
+                    f"""
+                    UPDATE {s}.applications
+                    SET status = %s, updated_at = %s
+                    WHERE id = %s AND status = 'scoring'
+                    """,
+                    (restore_status, utc_now_dt(), application_id),
+                )
+
+        self._run_with_conn_retry(_op)
+
+    def save_score_result(
+        self,
+        application_id: str,
+        score: ScoreRecord,
+        *,
+        new_status: str = "pending_review",
+    ) -> ScoreRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> ScoreRecord:
+            with conn.transaction():
+                app_row = conn.execute(
+                    f"SELECT status FROM {s}.applications WHERE id = %s FOR UPDATE",
+                    (application_id,),
+                ).fetchone()
+                if app_row is None:
+                    raise NotFoundError(f"Application {application_id!r} not found.")
+                current_status = str(app_row["status"])
+                if new_status not in ALLOWED_TRANSITIONS.get(current_status, ()):
+                    raise _invalid_state(
+                        current_status,
+                        new_status,
+                        f"Cannot transition from {current_status!r} to {new_status!r}.",
+                    )
+                conn.execute(
+                    f"UPDATE {s}.score_results SET is_current = FALSE WHERE application_id = %s",
+                    (application_id,),
+                )
+                p = score.payload
+                scored_dt = _as_utc_dt(score.scored_at) or utc_now_dt()
+                inserted = conn.execute(
+                    f"""
+                    INSERT INTO {s}.score_results (
+                        id, application_id, document_id, is_current, raw_probability,
+                        calibrated_probability, zone, flags, verified_net_salary,
+                        recommendation, requires_second_review, factors, supporting_rules,
+                        memo, memo_source, errors, model_sha256, model_version,
+                        calibrator_version, policy_version, thresholds, graph_thread_id,
+                        payload, created_at
+                    ) VALUES (
+                        %s, %s, %s, TRUE, %s, %s, %s, %s::jsonb, %s, %s, %s,
+                        %s::jsonb, %s::jsonb, %s, %s, %s::jsonb, %s, %s, %s, %s,
+                        %s::jsonb, %s, %s::jsonb, %s
+                    )
+                    RETURNING *
+                    """,
+                    (
+                        score.score_id,
+                        application_id,
+                        score.document_id,
+                        p.get("raw_probability"),
+                        p.get("calibrated_probability"),
+                        str(p.get("zone", "unavailable")),
+                        json.dumps(p.get("flags") or []),
+                        p.get("verified_net_salary"),
+                        str(p.get("recommendation", "manual_review")),
+                        bool(p.get("requires_second_review", False)),
+                        json.dumps(p.get("top_factors") or []),
+                        json.dumps(p.get("supporting_rules") or []),
+                        str(p.get("memo_text", "")),
+                        str(p.get("memo_source", "template")),
+                        json.dumps(p.get("errors") or []),
+                        score.model_hash,
+                        str(p.get("model_version", "")),
+                        str(p.get("calibrator_version", "")),
+                        score.policy_version,
+                        json.dumps(score.thresholds or {}),
+                        score.graph_thread_id,
+                        json.dumps(p, ensure_ascii=False),
+                        scored_dt,
+                    ),
+                ).fetchone()
+                conn.execute(
+                    f"""
+                    UPDATE {s}.applications
+                    SET status = %s, active_thread_id = %s, updated_at = %s
+                    WHERE id = %s
+                    """,
+                    (new_status, score.graph_thread_id, scored_dt, application_id),
+                )
+            assert inserted is not None
+            return self._row_to_score(inserted)
+
+        return self._run_with_conn_retry(_op)
+
+    def get_score_result(self, application_id: str) -> ScoreRecord | None:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> ScoreRecord | None:
+            row = conn.execute(
+                f"""
+                SELECT * FROM {s}.score_results
+                WHERE application_id = %s AND is_current = TRUE
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (application_id,),
+            ).fetchone()
+            return self._row_to_score(row) if row is not None else None
+
+        return self._run_with_conn_retry(_op)
+
+    def update_status(self, application_id: str, new_status: str) -> ApplicationRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> ApplicationRecord:
+            with conn.transaction():
+                app_row = conn.execute(
+                    f"SELECT * FROM {s}.applications WHERE id = %s FOR UPDATE",
+                    (application_id,),
+                ).fetchone()
+                if app_row is None:
+                    raise NotFoundError(f"Application {application_id!r} not found.")
+                current_status = str(app_row["status"])
+                if new_status not in ALLOWED_TRANSITIONS.get(current_status, ()):
+                    raise _invalid_state(
+                        current_status,
+                        new_status,
+                        f"Invalid status transition from {current_status!r} to {new_status!r}.",
+                    )
+                updated = conn.execute(
+                    f"""
+                    UPDATE {s}.applications
+                    SET status = %s, updated_at = %s
+                    WHERE id = %s
+                    RETURNING *
+                    """,
+                    (new_status, utc_now_dt(), application_id),
+                ).fetchone()
+            assert updated is not None
+            return self._row_to_app(updated)
+
+        return self._run_with_conn_retry(_op)
+
+    def save_decision(
+        self,
+        application_id: str,
+        decision: DecisionRecord,
+        *,
+        new_status: str,
+    ) -> DecisionRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> DecisionRecord:
+            with conn.transaction():
+                app_row = conn.execute(
+                    f"SELECT status FROM {s}.applications WHERE id = %s FOR UPDATE",
+                    (application_id,),
+                ).fetchone()
+                if app_row is None:
+                    raise NotFoundError(f"Application {application_id!r} not found.")
+                current_status = str(app_row["status"])
+                if current_status not in ("pending_review", "awaiting_second_review"):
+                    raise _invalid_state(
+                        current_status,
+                        new_status,
+                        f"Cannot record decision while application is in status {current_status!r}.",
+                    )
+                if new_status not in ALLOWED_TRANSITIONS.get(current_status, ()):
+                    raise _invalid_state(
+                        current_status,
+                        new_status,
+                        f"Invalid status transition from {current_status!r} to {new_status!r}.",
+                    )
+                decided_dt = _as_utc_dt(decision.decided_at) or utc_now_dt()
+                inserted = conn.execute(
+                    f"""
+                    INSERT INTO {s}.decisions (
+                        id, application_id, score_result_id, graph_thread_id, action, reason,
+                        officer_id, second_officer_id, requires_second_review, pending_stage,
+                        final_action, first_review, second_review, status_after, audit_id, created_at
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s
+                    )
+                    RETURNING *
+                    """,
+                    (
+                        decision.decision_id,
+                        application_id,
+                        decision.score_result_id,
+                        decision.graph_thread_id,
+                        decision.action,
+                        decision.reason,
+                        decision.officer_id,
+                        decision.second_officer_id,
+                        decision.requires_second_review,
+                        decision.pending_stage,
+                        decision.final_action,
+                        json.dumps(decision.first_review) if decision.first_review else None,
+                        json.dumps(decision.second_review) if decision.second_review else None,
+                        new_status,
+                        decision.audit_id,
+                        decided_dt,
+                    ),
+                ).fetchone()
+                conn.execute(
+                    f"UPDATE {s}.applications SET status = %s, updated_at = %s WHERE id = %s",
+                    (new_status, decided_dt, application_id),
+                )
+            assert inserted is not None
+            return self._row_to_decision(inserted)
+
+        return self._run_with_conn_retry(_op)
+
+    def get_latest_decision(self, application_id: str) -> DecisionRecord | None:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> DecisionRecord | None:
+            row = conn.execute(
+                f"""
+                SELECT * FROM {s}.decisions
+                WHERE application_id = %s
+                ORDER BY seq DESC
+                LIMIT 1
+                """,
+                (application_id,),
+            ).fetchone()
+            return self._row_to_decision(row) if row is not None else None
+
+        return self._run_with_conn_retry(_op)
+
+    # --- Tamper-evident hash-chained audit log ---
+    def append_audit_event(
+        self,
+        *,
+        actor: str,
+        action: str,
+        entity: str,
+        entity_id: str,
+        request_id: str,
+        payload: dict[str, Any],
+        ts: datetime | None = None,
+    ) -> AuditEntry:
+        s = self.schema
+        clean_payload = sanitize_audit_payload(payload)
+        event_dt = _as_utc_dt(ts) or utc_now_dt()
+        ts_str = canonical_audit_ts(event_dt)
+
+        def _op(conn: psycopg.Connection[Any]) -> AuditEntry:
+            with conn.transaction():
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (self._audit_lock_key,))
+                head_row = conn.execute(
+                    f"SELECT hash FROM {s}.audit_log ORDER BY seq DESC LIMIT 1"
+                ).fetchone()
+                prev_hash = str(head_row["hash"]) if head_row is not None else GENESIS_HASH
+                entry_hash = compute_audit_hash(
+                    prev_hash,
+                    ts=ts_str,
+                    actor=actor,
+                    action=action,
+                    entity=entity,
+                    entity_id=entity_id,
+                    request_id=request_id,
+                    payload=clean_payload,
+                )
+                row = conn.execute(
+                    f"""
+                    INSERT INTO {s}.audit_log (
+                        ts, actor, action, entity, entity_id, request_id, payload, prev_hash, hash
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)
+                    RETURNING seq, ts
+                    """,
+                    (
+                        event_dt,
+                        actor,
+                        action,
+                        entity,
+                        entity_id,
+                        request_id,
+                        json.dumps(clean_payload, ensure_ascii=False),
+                        prev_hash,
+                        entry_hash,
+                    ),
+                ).fetchone()
+            assert row is not None
+            return AuditEntry(
+                seq=int(row["seq"]),
+                ts=canonical_audit_ts(row["ts"]),
+                actor=actor,
+                action=action,
+                entity=entity,
+                entity_id=entity_id,
+                request_id=request_id,
+                payload=clean_payload,
+                prev_hash=prev_hash,
+                hash=entry_hash,
+            )
+
+        return self._run_with_conn_retry(_op)
+
+    def list_audit_events(
+        self,
+        *,
+        entity: str | None = None,
+        entity_id: str | None = None,
+    ) -> list[AuditEntry]:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> list[AuditEntry]:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if entity is not None:
+                clauses.append("entity = %s")
+                params.append(entity)
+            if entity_id is not None:
+                clauses.append("entity_id = %s")
+                params.append(entity_id)
+            where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            rows = conn.execute(
+                f"SELECT * FROM {s}.audit_log {where} ORDER BY seq ASC",
+                params,
+            ).fetchall()
+            out: list[AuditEntry] = []
+            for r in rows:
+                payload = r["payload"]
+                if isinstance(payload, str):
+                    payload = json.loads(payload)
+                out.append(
+                    AuditEntry(
+                        seq=int(r["seq"]),
+                        ts=canonical_audit_ts(r["ts"]),
+                        actor=str(r["actor"]),
+                        action=str(r["action"]),
+                        entity=str(r["entity"]),
+                        entity_id=str(r["entity_id"]),
+                        request_id=str(r["request_id"]),
+                        payload=dict(payload or {}),
+                        prev_hash=str(r["prev_hash"]),
+                        hash=str(r["hash"]),
+                    )
+                )
+            return out
+
+        return self._run_with_conn_retry(_op)
+
+    def purge_demo_data(self) -> list[str]:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> list[str]:
+            with conn.transaction():
+                rows = conn.execute(f"SELECT id FROM {s}.applications").fetchall()
+                app_ids = [str(r["id"]) for r in rows]
+                conn.execute(f"DELETE FROM {s}.decisions")
+                conn.execute(f"DELETE FROM {s}.score_results")
+                conn.execute(f"DELETE FROM {s}.documents")
+                conn.execute(f"DELETE FROM {s}.applications")
+            return app_ids
+
+        return self._run_with_conn_retry(_op)
+
+    def close(self) -> None:
+        if self._owns_pool and self._pool is not None:
+            self._pool.close()
+
+
+class _RetryableClosedConn(Exception):
+    """Internal signal to retry once with a fresh connection from the pool."""

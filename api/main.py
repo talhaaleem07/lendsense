@@ -1,15 +1,16 @@
-"""FastAPI service exposing the LendSense LangGraph underwriting workflow."""
+"""FastAPI service exposing the LendSense LangGraph underwriting workflow (Day 20)."""
 
 from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import hashlib
 import io
+import math
 from pathlib import Path
 import re
 import threading
-import time
 from typing import Any
 import uuid
 
@@ -21,14 +22,17 @@ from pypdf import PdfReader
 from agent.nodes import VALID_HUMAN_ACTIONS
 from agent.params import DEFAULT_APPLICATION_DATE
 from api import API_VERSION
+from api.audit import hash_client_ip, verify_audit_chain
 from api.config import Settings, load_settings
 from api.deps import (
     AppServices,
     ServiceOverrides,
-    authenticated_officer,
     build_app_services,
+    get_current_officer,
     get_repository,
     get_services,
+    require_admin,
+    require_underwriter,
 )
 from api.errors import (
     ConflictError,
@@ -37,29 +41,35 @@ from api.errors import (
     InvalidStateError,
     NotFoundError,
     PayloadTooLargeError,
+    RateLimitError,
     RequestIDLoggingMiddleware,
     ScoringTimeoutError,
     ServiceUnavailableError,
     UnsupportedMediaTypeError,
-    ValidationAPIError,
     configure_api_logging,
+    get_current_request_id,
     register_exception_handlers,
     scrub_sensitive_text,
 )
+from api.ratelimit import extract_client_ip
 from api.repository import (
     ApplicationRecord,
     DecisionRecord,
     DocumentRecord,
     Repository,
     ScoreRecord,
+    _as_utc_dt,
     utc_now_iso,
 )
 from api.schemas import (
+    ApplicationAuditResponse,
     ApplicationCreate,
     ApplicationDetail,
     ApplicationListResponse,
     ApplicationStatus,
     ApplicationSummary,
+    AuditEventResponse,
+    AuditVerifyResponse,
     DecisionRequest,
     DecisionResult,
     DocumentMetadata,
@@ -68,12 +78,25 @@ from api.schemas import (
     FlagSummary,
     HealthResponse,
     HumanAction,
+    LoginRequest,
+    LoginResponse,
+    LogoutResponse,
+    OfficerProfile,
     ReviewPacket,
     RiskFactor,
     ScoreResult,
     SupportingRule,
     sanitize_string,
 )
+from api.security import (
+    AuthenticatedOfficer,
+    UnauthorizedError,
+    authorize_decision_submission,
+    create_access_token,
+    dummy_password_verify,
+    verify_password,
+)
+from api.storage import temp_slip_file
 from src.llm import GeminiAuthError
 
 DEMO_MARKER = "SYNTHETIC DOCUMENT - DEMO ONLY"
@@ -89,14 +112,14 @@ _ALLOWED_PDF_CONTENT_TYPES = frozenset(
 _SAFE_FILENAME_CHARS_RE = re.compile(r"[^A-Za-z0-9._ -]+")
 
 OPENAPI_DESCRIPTION = (
-    "LendSense Underwriting Prototype API (Day 19).\n\n"
-    "**WARNING — NO AUTHENTICATION / DO NOT DEPLOY:** This local prototype binds to "
-    "`127.0.0.1` with no login, JWT verification, or rate limiting (planned for Day 20).\n\n"
+    "LendSense Underwriting Prototype API (Day 20 — Postgres, JWT Auth, Rate Limiting, Tamper-Evident Audit).\n\n"
+    "**AUTH REQUIRED:** Every endpoint except `GET /health` and `POST /auth/login` requires an "
+    "`Authorization: Bearer <token>` HS256 JWT issued by `/auth/login`. `officer_id` is derived "
+    "strictly from the authenticated token.\n\n"
     "**DEMO MODE ONLY:** Uploaded documents must be 1-3 page synthetic PDFs (<= 2 MB) "
-    "containing the exact marker `SYNTHETIC DOCUMENT - DEMO ONLY`.\n\n"
+    "containing the exact marker `SYNTHETIC DOCUMENT - DEMO ONLY`. Bytes are stored in Postgres `bytea`.\n\n"
     "**ADVISORY OUTPUT ONLY:** Model default probabilities and system recommendations are "
-    "strictly advisory (`R-1.3`, `R-1.4`). Final lending authority stays with human loan officers.\n\n"
-    "**SINGLE WORKER REQUIRED:** Run with `uvicorn api.main:app --host 127.0.0.1 --port 8000 --workers 1`."
+    "strictly advisory (`R-1.3`, `R-1.4`). Final lending authority stays with human loan officers."
 )
 
 _ACTION_TO_STATUS: dict[str, ApplicationStatus] = {
@@ -138,12 +161,13 @@ async def _read_upload_bounded(upload: UploadFile, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-def _validate_and_store_pdf(
+def _validate_pdf_bytes(
     raw_bytes: bytes,
     *,
     filename: str | None,
     content_type: str | None,
     application_id: str,
+    uploaded_by: str,
     settings: Settings,
 ) -> DocumentRecord:
     if len(raw_bytes) == 0:
@@ -181,23 +205,19 @@ def _validate_and_store_pdf(
             f"Demo mode rejected PDF: missing required marker {DEMO_MARKER!r}."
         )
 
-    upload_dir = Path(settings.upload_dir)
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = (upload_dir / f"{uuid.uuid4()}.pdf").resolve()
-    dest_path.write_bytes(raw_bytes)
-
     return DocumentRecord(
         document_id=f"DOC-{uuid.uuid4().hex[:12].upper()}",
         application_id=application_id,
-        version=0,  # Assigned atomically by repository.add_document
+        version=0,
         original_filename=_sanitize_upload_filename(filename),
-        stored_path=str(dest_path),
         content_type="application/pdf",
         size_bytes=len(raw_bytes),
         sha256=hashlib.sha256(raw_bytes).hexdigest(),
         page_count=page_count,
         demo_marker_verified=has_marker,
         uploaded_at=utc_now_iso(),
+        content=raw_bytes,
+        uploaded_by=uploaded_by,
     )
 
 
@@ -214,6 +234,7 @@ def _doc_to_schema(doc: DocumentRecord | None) -> DocumentMetadata | None:
         sha256=doc.sha256,
         page_count=doc.page_count,
         demo_marker_verified=doc.demo_marker_verified,
+        uploaded_by=doc.uploaded_by,
         uploaded_at=doc.uploaded_at,
     )
 
@@ -249,6 +270,7 @@ def _app_to_summary(app: ApplicationRecord) -> ApplicationSummary:
         requested_loan_amount=app.requested_loan_amount,
         loan_term_months=app.loan_term_months,
         client_reference=app.client_reference,
+        created_by=app.created_by,
         created_at=app.created_at,
         updated_at=app.updated_at,
     )
@@ -268,7 +290,6 @@ def _build_score_result_dict(
     policy = graph_result.get("policy") or {}
     memo = graph_result.get("memo") or {}
 
-    # Pass model probabilities straight through without altering or re-computing them.
     raw_prob = score.get("raw_probability")
     cal_prob = score.get("calibrated_probability")
     risk_display = f"{cal_prob * 100.0:.2f}%" if cal_prob is not None else "N/A"
@@ -347,6 +368,13 @@ def _build_score_result_dict(
     ).model_dump()
 
 
+def _clear_graph_thread_if_possible(services: AppServices, thread_id: str) -> None:
+    """Clear prior LangGraph checkpoint state for `thread_id` before a fresh/forced score."""
+    delete_fn = getattr(services.checkpointer, "delete_thread", None)
+    if callable(delete_fn):
+        delete_fn(thread_id)
+
+
 def _invoke_graph_score(
     services: AppServices,
     *,
@@ -358,7 +386,6 @@ def _invoke_graph_score(
     if cancel_event.is_set():
         raise TimeoutError("Scoring aborted prior to execution.")
 
-    # Ensure lazy Gemini clients (when not injected) initialize under a lock once.
     with services.runtime_init_lock:
         if services.runtime.llm_client is None:
             try:
@@ -375,23 +402,26 @@ def _invoke_graph_score(
             except Exception:
                 pass
 
-    app_input = {
-        "application_id": app.application_id,
-        "application_date": DEFAULT_APPLICATION_DATE,
-        "form": {
-            "full_name": app.full_name,
-            "employer_name": app.employer_name,
-            "designation": app.designation,
-            "employment_years": app.employment_years,
-            "declared_monthly_income": app.declared_monthly_income,
-            "requested_loan_amount": app.requested_loan_amount,
-            "loan_term_months": app.loan_term_months,
-        },
-        "model_inputs": dict(app.model_inputs),
-        "slip_path": doc.stored_path,
-    }
-    config = {"configurable": {"thread_id": thread_id}}
-    return services.graph.invoke(app_input, config)
+    _clear_graph_thread_if_possible(services, thread_id)
+
+    with temp_slip_file(doc.content, services.settings.upload_dir) as temp_pdf_path:
+        app_input = {
+            "application_id": app.application_id,
+            "application_date": DEFAULT_APPLICATION_DATE,
+            "form": {
+                "full_name": app.full_name,
+                "employer_name": app.employer_name,
+                "designation": app.designation,
+                "employment_years": app.employment_years,
+                "declared_monthly_income": app.declared_monthly_income,
+                "requested_loan_amount": app.requested_loan_amount,
+                "loan_term_months": app.loan_term_months,
+            },
+            "model_inputs": dict(app.model_inputs),
+            "slip_path": str(temp_pdf_path),
+        }
+        config = {"configurable": {"thread_id": thread_id}}
+        return services.graph.invoke(app_input, config)
 
 
 def _get_pending_interrupt(services: AppServices, thread_id: str) -> tuple[str | None, dict[str, Any] | None]:
@@ -433,7 +463,7 @@ def create_app(
     openapi_url = "/openapi.json" if cfg.docs_enabled else None
 
     app_instance = FastAPI(
-        title="LendSense Underwriting API (Day 19 Prototype)",
+        title="LendSense Underwriting API (Day 20)",
         version=API_VERSION,
         description=OPENAPI_DESCRIPTION,
         docs_url=docs_url,
@@ -441,11 +471,14 @@ def create_app(
         openapi_url=openapi_url,
         lifespan=lifespan,
         responses={
+            401: {"model": ErrorResponse},
+            403: {"model": ErrorResponse},
             404: {"model": ErrorResponse},
             409: {"model": ErrorResponse},
             413: {"model": ErrorResponse},
             415: {"model": ErrorResponse},
             422: {"model": ErrorResponse},
+            429: {"model": ErrorResponse},
             500: {"model": ErrorResponse},
             503: {"model": ErrorResponse},
             504: {"model": ErrorResponse},
@@ -458,11 +491,14 @@ def create_app(
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Content-Type", "X-Request-ID", "Authorization"],
-        expose_headers=["X-Request-ID", "X-Cache"],
+        expose_headers=["X-Request-ID", "X-Cache", "Retry-After"],
     )
     app_instance.add_middleware(RequestIDLoggingMiddleware)
     register_exception_handlers(app_instance)
 
+    # ------------------------------------------------------------------
+    # System (public minimal /health)
+    # ------------------------------------------------------------------
     @app_instance.get("/health", response_model=HealthResponse, tags=["System"])
     async def health(svc: AppServices = Depends(get_services)) -> HealthResponse:
         status = "ok" if (svc.model_loaded and svc.artifacts_verified) else "degraded"
@@ -489,6 +525,207 @@ def create_app(
             embedding_model=emb_model,
         )
 
+    # ------------------------------------------------------------------
+    # Authentication (/auth/login, /auth/me, /auth/logout)
+    # ------------------------------------------------------------------
+    @app_instance.post("/auth/login", response_model=LoginResponse, tags=["Auth"])
+    async def auth_login(
+        request: Request,
+        payload: LoginRequest,
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> LoginResponse:
+        client_ip = extract_client_ip(request, trust_proxy=svc.settings.trust_proxy)
+        ip_hmac = hash_client_ip(client_ip, svc.settings.jwt_secret)
+        req_id = get_current_request_id()
+        now_dt = svc.now_dt()
+
+        # Per-IP unauthenticated & login rate limits
+        unauth_rl = svc.rate_limiter.check_and_hit(
+            f"unauth:{client_ip}",
+            limit=svc.settings.rate_limit_unauth_per_min,
+            window_seconds=60.0,
+        )
+        if not unauth_rl.allowed:
+            repo.append_audit_event(
+                actor="anonymous",
+                action="rate_limit_hit",
+                entity="rate_limit",
+                entity_id="unauth",
+                request_id=req_id,
+                payload={"bucket": "unauth", "ip_hmac": ip_hmac},
+                ts=now_dt,
+            )
+            raise RateLimitError("Rate limit exceeded.", retry_after=unauth_rl.retry_after_seconds)
+
+        login_rl = svc.rate_limiter.check_and_hit(
+            f"login:{client_ip}",
+            limit=svc.settings.rate_limit_login_per_min,
+            window_seconds=60.0,
+        )
+        if not login_rl.allowed:
+            repo.append_audit_event(
+                actor="anonymous",
+                action="rate_limit_hit",
+                entity="rate_limit",
+                entity_id="login",
+                request_id=req_id,
+                payload={"bucket": "login", "ip_hmac": ip_hmac},
+                ts=now_dt,
+            )
+            raise RateLimitError(
+                "Too many login attempts from this address. Try again later.",
+                retry_after=login_rl.retry_after_seconds,
+            )
+
+        officer = repo.get_officer_by_username(payload.username)
+        if officer is None:
+            dummy_password_verify(payload.password)
+            repo.append_audit_event(
+                actor="anonymous",
+                action="login_failed",
+                entity="auth",
+                entity_id="unknown",
+                request_id=req_id,
+                payload={"reason": "invalid_credentials", "ip_hmac": ip_hmac},
+                ts=now_dt,
+            )
+            raise UnauthorizedError("Invalid username or password.", reason="invalid_credentials")
+
+        locked_until_dt = _as_utc_dt(officer.locked_until)
+        if locked_until_dt is not None and locked_until_dt > now_dt:
+            dummy_password_verify(payload.password)
+            retry_sec = max(1, math.ceil((locked_until_dt - now_dt).total_seconds()))
+            repo.append_audit_event(
+                actor=officer.id,
+                action="login_blocked_locked",
+                entity="officer",
+                entity_id=officer.id,
+                request_id=req_id,
+                payload={"ip_hmac": ip_hmac, "retry_after_seconds": retry_sec},
+                ts=now_dt,
+            )
+            raise RateLimitError(
+                "Too many failed login attempts. Try again later.",
+                retry_after=retry_sec,
+            )
+
+        if not officer.active:
+            dummy_password_verify(payload.password)
+            repo.append_audit_event(
+                actor=officer.id,
+                action="login_failed",
+                entity="officer",
+                entity_id=officer.id,
+                request_id=req_id,
+                payload={"reason": "inactive_account", "ip_hmac": ip_hmac},
+                ts=now_dt,
+            )
+            raise UnauthorizedError("Invalid username or password.", reason="invalid_credentials")
+
+        if not verify_password(payload.password, officer.password_hash):
+            updated = repo.record_failed_login(
+                officer.username,
+                now=now_dt,
+                max_failures=svc.settings.account_lockout_max_failures,
+                lock_minutes=svc.settings.account_lockout_minutes,
+            )
+            fail_count = updated.failed_login_count if updated else 1
+            repo.append_audit_event(
+                actor=officer.id,
+                action="login_failed",
+                entity="officer",
+                entity_id=officer.id,
+                request_id=req_id,
+                payload={
+                    "reason": "invalid_credentials",
+                    "failed_login_count": fail_count,
+                    "ip_hmac": ip_hmac,
+                },
+                ts=now_dt,
+            )
+            if updated is not None and updated.locked_until is not None:
+                new_lock_dt = _as_utc_dt(updated.locked_until)
+                if new_lock_dt is not None and new_lock_dt > now_dt:
+                    repo.append_audit_event(
+                        actor=officer.id,
+                        action="account_locked",
+                        entity="officer",
+                        entity_id=officer.id,
+                        request_id=req_id,
+                        payload={
+                            "lock_minutes": svc.settings.account_lockout_minutes,
+                            "ip_hmac": ip_hmac,
+                        },
+                        ts=now_dt,
+                    )
+            raise UnauthorizedError("Invalid username or password.", reason="invalid_credentials")
+
+        repo.record_successful_login(officer.id, now=now_dt)
+        token, jti, expires_in, _exp_dt = create_access_token(
+            subject=officer.id,
+            role=officer.role,
+            secret=svc.settings.jwt_secret,
+            ttl_minutes=svc.settings.jwt_ttl_minutes,
+            clock=svc.clock,
+        )
+        repo.append_audit_event(
+            actor=officer.id,
+            action="login_success",
+            entity="officer",
+            entity_id=officer.id,
+            request_id=req_id,
+            payload={"role": officer.role, "jti": jti, "ip_hmac": ip_hmac},
+            ts=now_dt,
+        )
+        return LoginResponse(
+            access_token=token,
+            token_type="Bearer",
+            expires_in=expires_in,
+            officer_id=officer.id,
+            username=officer.username,
+            role=officer.role,  # type: ignore[arg-type]
+        )
+
+    @app_instance.get("/auth/me", response_model=OfficerProfile, tags=["Auth"])
+    async def auth_me(
+        current: AuthenticatedOfficer = Depends(get_current_officer),
+        repo: Repository = Depends(get_repository),
+    ) -> OfficerProfile:
+        rec = repo.get_officer_by_id(current.officer_id)
+        if rec is None:
+            raise UnauthorizedError("Officer not found.", reason="inactive_officer")
+        return OfficerProfile(
+            officer_id=rec.id,
+            username=rec.username,
+            role=rec.role,  # type: ignore[arg-type]
+            active=rec.active,
+            last_login_at=rec.last_login_at,
+        )
+
+    @app_instance.post("/auth/logout", response_model=LogoutResponse, tags=["Auth"])
+    async def auth_logout(
+        current: AuthenticatedOfficer = Depends(get_current_officer),
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> LogoutResponse:
+        exp_dt = datetime.fromtimestamp(float(current.exp), tz=timezone.utc)
+        repo.revoke_token(jti=current.jti, officer_id=current.officer_id, expires_at=exp_dt)
+        svc.revocation_cache.mark_revoked(current.jti, float(current.exp))
+        repo.append_audit_event(
+            actor=current.officer_id,
+            action="logout",
+            entity="officer",
+            entity_id=current.officer_id,
+            request_id=get_current_request_id(),
+            payload={"jti": current.jti},
+            ts=svc.now_dt(),
+        )
+        return LogoutResponse(revoked=True, jti=current.jti)
+
+    # ------------------------------------------------------------------
+    # Underwriting Applications (officer / senior_officer)
+    # ------------------------------------------------------------------
     @app_instance.post(
         "/applications",
         response_model=ApplicationDetail,
@@ -497,9 +734,12 @@ def create_app(
     )
     async def create_application(
         payload: ApplicationCreate,
+        current: AuthenticatedOfficer = Depends(require_underwriter),
+        svc: AppServices = Depends(get_services),
         repo: Repository = Depends(get_repository),
     ) -> ApplicationDetail:
-        now = utc_now_iso()
+        now_dt = svc.now_dt()
+        now = now_dt.isoformat()
         app_id = f"APP-{uuid.uuid4().hex[:8].upper()}"
         record = ApplicationRecord(
             application_id=app_id,
@@ -513,10 +753,24 @@ def create_app(
             loan_term_months=payload.loan_term_months,
             model_inputs=dict(payload.model_inputs),
             client_reference=payload.client_reference,
+            created_by=current.officer_id,
             created_at=now,
             updated_at=now,
         )
         created = repo.create_application(record)
+        repo.append_audit_event(
+            actor=current.officer_id,
+            action="application_created",
+            entity="application",
+            entity_id=created.application_id,
+            request_id=get_current_request_id(),
+            payload={
+                "status": created.status,
+                "requested_loan_amount": created.requested_loan_amount,
+                "loan_term_months": created.loan_term_months,
+            },
+            ts=now_dt,
+        )
         return ApplicationDetail(
             **_app_to_summary(created).model_dump(),
             model_inputs=dict(created.model_inputs),
@@ -534,6 +788,7 @@ def create_app(
         status: ApplicationStatus | None = Query(default=None),
         limit: int = Query(default=20, ge=1, le=100),
         offset: int = Query(default=0, ge=0),
+        _current: AuthenticatedOfficer = Depends(require_underwriter),
         repo: Repository = Depends(get_repository),
     ) -> ApplicationListResponse:
         items, total = repo.list_applications(status=status, limit=limit, offset=offset)
@@ -551,6 +806,7 @@ def create_app(
     )
     async def get_application(
         application_id: str,
+        _current: AuthenticatedOfficer = Depends(require_underwriter),
         repo: Repository = Depends(get_repository),
     ) -> ApplicationDetail:
         app_rec = repo.get_application(application_id)
@@ -576,9 +832,30 @@ def create_app(
     async def upload_document(
         application_id: str,
         file: UploadFile = File(...),
+        current: AuthenticatedOfficer = Depends(require_underwriter),
         svc: AppServices = Depends(get_services),
         repo: Repository = Depends(get_repository),
     ) -> DocumentMetadata:
+        rl = svc.rate_limiter.check_and_hit(
+            f"upload:{current.officer_id}",
+            limit=svc.settings.rate_limit_upload_per_min,
+            window_seconds=60.0,
+        )
+        if not rl.allowed:
+            repo.append_audit_event(
+                actor=current.officer_id,
+                action="rate_limit_hit",
+                entity="rate_limit",
+                entity_id=current.officer_id,
+                request_id=get_current_request_id(),
+                payload={"bucket": "upload", "application_id": application_id, "limit": rl.limit},
+                ts=svc.now_dt(),
+            )
+            raise RateLimitError(
+                "Document upload rate limit exceeded.",
+                retry_after=rl.retry_after_seconds,
+            )
+
         app_rec = repo.get_application(application_id)
         if app_rec is None:
             raise NotFoundError(f"Application {application_id!r} not found.")
@@ -592,18 +869,30 @@ def create_app(
             )
 
         raw_bytes = await _read_upload_bounded(file, svc.settings.max_upload_bytes)
-        doc_rec = _validate_and_store_pdf(
+        doc_rec = _validate_pdf_bytes(
             raw_bytes,
             filename=file.filename,
             content_type=file.content_type,
             application_id=application_id,
+            uploaded_by=current.officer_id,
             settings=svc.settings,
         )
-        try:
-            saved = repo.add_document(application_id, doc_rec)
-        except Exception:
-            Path(doc_rec.stored_path).unlink(missing_ok=True)
-            raise
+        saved = repo.add_document(application_id, doc_rec)
+        repo.append_audit_event(
+            actor=current.officer_id,
+            action="document_uploaded",
+            entity="application",
+            entity_id=application_id,
+            request_id=get_current_request_id(),
+            payload={
+                "document_id": saved.document_id,
+                "version": saved.version,
+                "sha256": saved.sha256,
+                "size_bytes": saved.size_bytes,
+                "page_count": saved.page_count,
+            },
+            ts=svc.now_dt(),
+        )
         meta = _doc_to_schema(saved)
         assert meta is not None
         return meta
@@ -617,9 +906,30 @@ def create_app(
         application_id: str,
         response: Response,
         force: bool = Query(default=False),
+        current: AuthenticatedOfficer = Depends(require_underwriter),
         svc: AppServices = Depends(get_services),
         repo: Repository = Depends(get_repository),
     ) -> ScoreResult:
+        rl = svc.rate_limiter.check_and_hit(
+            f"score:{current.officer_id}",
+            limit=svc.settings.rate_limit_score_per_min,
+            window_seconds=60.0,
+        )
+        if not rl.allowed:
+            repo.append_audit_event(
+                actor=current.officer_id,
+                action="rate_limit_hit",
+                entity="rate_limit",
+                entity_id=current.officer_id,
+                request_id=get_current_request_id(),
+                payload={"bucket": "score", "application_id": application_id, "limit": rl.limit},
+                ts=svc.now_dt(),
+            )
+            raise RateLimitError(
+                "Scoring rate limit exceeded.",
+                retry_after=rl.retry_after_seconds,
+            )
+
         if not (svc.model_loaded and svc.artifacts_verified):
             raise ServiceUnavailableError(
                 "Scoring service unavailable because model artifacts are missing or unverified."
@@ -641,7 +951,6 @@ def create_app(
                 details={"current_status": app_rec.status, "allowed_next_states": ["document_uploaded"]},
             )
 
-        # Idempotent cache check for identical document, policy version, and model hash.
         if not force and app_rec.status == "pending_review":
             existing_score = repo.get_score_result(application_id)
             if (
@@ -657,11 +966,7 @@ def create_app(
             application_id, allow_rescore=force
         )
         cancel_event = threading.Event()
-        thread_id = (
-            f"{application_id}:v{latest_doc.version}:{uuid.uuid4().hex[:8]}"
-            if force
-            else f"{application_id}:v{latest_doc.version}"
-        )
+        thread_id = application_id
 
         try:
             async def _run_under_limits() -> dict[str, Any]:
@@ -702,9 +1007,15 @@ def create_app(
             graph_result=graph_result,
             services=svc,
         )
+        thresholds_meta = (
+            svc.runtime.get_thresholds()
+            if svc.artifacts_verified and Path(svc.settings.thresholds_path).exists()
+            else {}
+        )
         score_rec = ScoreRecord(
             score_id=f"SCR-{uuid.uuid4().hex[:12].upper()}",
             application_id=application_id,
+            document_id=latest_doc.document_id,
             document_version=latest_doc.version,
             document_sha256=latest_doc.sha256,
             graph_thread_id=thread_id,
@@ -712,9 +1023,32 @@ def create_app(
             payload=payload_dict,
             model_hash=svc.model_hash,
             policy_version=svc.policy_version,
+            thresholds={
+                "t_low": thresholds_meta.get("t_low"),
+                "t_high": thresholds_meta.get("t_high"),
+            },
             scored_at=payload_dict["scored_at"],
         )
         repo.save_score_result(application_id, score_rec, new_status="pending_review")
+        repo.append_audit_event(
+            actor=current.officer_id,
+            action="score_run",
+            entity="application",
+            entity_id=application_id,
+            request_id=get_current_request_id(),
+            payload={
+                "score_id": score_rec.score_id,
+                "document_version": latest_doc.version,
+                "model_sha256": svc.model_hash,
+                "policy_version": svc.policy_version,
+                "calibrated_probability": payload_dict.get("calibrated_probability"),
+                "zone": payload_dict.get("zone"),
+                "flags": [f["flag"] for f in (payload_dict.get("flags") or [])],
+                "recommendation": payload_dict.get("recommendation"),
+                "requires_second_review": payload_dict.get("requires_second_review"),
+            },
+            ts=svc.now_dt(),
+        )
         response.headers["X-Cache"] = "miss"
         return ScoreResult(**payload_dict)
 
@@ -725,6 +1059,7 @@ def create_app(
     )
     async def get_review_packet(
         application_id: str,
+        _current: AuthenticatedOfficer = Depends(require_underwriter),
         svc: AppServices = Depends(get_services),
         repo: Repository = Depends(get_repository),
     ) -> ReviewPacket:
@@ -798,9 +1133,9 @@ def create_app(
     async def submit_decision(
         application_id: str,
         payload: DecisionRequest,
+        current: AuthenticatedOfficer = Depends(require_underwriter),
         svc: AppServices = Depends(get_services),
         repo: Repository = Depends(get_repository),
-        auth_officer: str | None = Depends(authenticated_officer),
     ) -> DecisionResult:
         app_rec = repo.get_application(application_id)
         if app_rec is None:
@@ -814,13 +1149,6 @@ def create_app(
                 },
             )
 
-        effective_officer = auth_officer or payload.officer_id
-        if not effective_officer:
-            raise ValidationAPIError(
-                "officer_id is required when no authenticated officer identity is supplied.",
-                details=[{"field": "body.officer_id", "type": "missing", "message": "Field required."}],
-            )
-
         score_rec = repo.get_score_result(application_id)
         if score_rec is None:
             raise InvalidStateError(
@@ -828,6 +1156,14 @@ def create_app(
                 details={"current_status": app_rec.status},
             )
 
+        authorize_decision_submission(
+            current,
+            app_status=app_rec.status,
+            action=payload.action,
+            score_payload=score_rec.payload,
+        )
+
+        effective_officer = current.officer_id
         stage, _ = _get_pending_interrupt(svc, score_rec.graph_thread_id)
         if stage not in ("human_approval", "second_review"):
             raise InvalidStateError(
@@ -855,11 +1191,28 @@ def create_app(
             config,
         )
 
+        req_id = get_current_request_id()
+        now_dt = svc.now_dt()
+
         interrupts = res.get("__interrupt__") or []
         if interrupts:
             iv = interrupts[0].value if isinstance(interrupts[0].value, dict) else {}
             validation_err = iv.get("validation_error")
             if validation_err:
+                repo.append_audit_event(
+                    actor=effective_officer,
+                    action="decision_refused",
+                    entity="application",
+                    entity_id=application_id,
+                    request_id=req_id,
+                    payload={
+                        "stage": iv.get("stage"),
+                        "attempted_action": payload.action,
+                        "reason_code": "graph_validation_refused",
+                        "detail": str(validation_err),
+                    },
+                    ts=now_dt,
+                )
                 raise DecisionRefusedError(
                     str(validation_err),
                     details={
@@ -879,11 +1232,13 @@ def create_app(
                 dec_rec = DecisionRecord(
                     decision_id=f"DEC-{uuid.uuid4().hex[:12].upper()}",
                     application_id=application_id,
+                    score_result_id=score_rec.score_id,
                     graph_thread_id=score_rec.graph_thread_id,
                     status="awaiting_second_review",
                     action=first_rev.action,
                     reason=first_rev.reason,
                     officer_id=first_rev.officer_id,
+                    second_officer_id=None,
                     requires_second_review=True,
                     pending_stage="second_review",
                     final_action=None,
@@ -894,6 +1249,21 @@ def create_app(
                 )
                 saved = repo.save_decision(
                     application_id, dec_rec, new_status="awaiting_second_review"
+                )
+                repo.append_audit_event(
+                    actor=effective_officer,
+                    action="decision_submitted",
+                    entity="application",
+                    entity_id=application_id,
+                    request_id=req_id,
+                    payload={
+                        "decision_id": saved.decision_id,
+                        "stage": "human_approval",
+                        "action": first_rev.action,
+                        "status_after": "awaiting_second_review",
+                        "requires_second_review": True,
+                    },
+                    ts=now_dt,
                 )
                 out = _decision_to_schema(saved)
                 assert out is not None
@@ -924,11 +1294,13 @@ def create_app(
         dec_rec = DecisionRecord(
             decision_id=f"DEC-{uuid.uuid4().hex[:12].upper()}",
             application_id=application_id,
+            score_result_id=score_rec.score_id,
             graph_thread_id=score_rec.graph_thread_id,
             status=new_status,
             action=final_action,
             reason=second_rev_obj.reason if second_rev_obj else first_rev_obj.reason,
-            officer_id=second_rev_obj.officer_id if second_rev_obj else first_rev_obj.officer_id,
+            officer_id=first_rev_obj.officer_id,
+            second_officer_id=second_rev_obj.officer_id if second_rev_obj else None,
             requires_second_review=bool((res.get("policy") or {}).get("requires_second_review", False)),
             pending_stage=None,
             final_action=final_action,
@@ -942,9 +1314,82 @@ def create_app(
             ),
         )
         saved = repo.save_decision(application_id, dec_rec, new_status=new_status)
+        agent_audit = res.get("audit_record")
+        event_action = "second_review" if second_rev_obj is not None else "decision_submitted"
+        repo.append_audit_event(
+            actor=effective_officer,
+            action=event_action,
+            entity="application",
+            entity_id=application_id,
+            request_id=req_id,
+            payload={
+                "audit_id": audit_id,
+                "decision_id": saved.decision_id,
+                "final_action": final_action,
+                "status_after": new_status,
+                "first_officer_id": first_rev_obj.officer_id,
+                "second_officer_id": second_rev_obj.officer_id if second_rev_obj else None,
+                "agent_audit_record": agent_audit if isinstance(agent_audit, dict) else None,
+            },
+            ts=now_dt,
+        )
         out = _decision_to_schema(saved)
         assert out is not None
         return out
+
+    # ------------------------------------------------------------------
+    # Audit endpoints (per-application for officers; chain verify for admin)
+    # ------------------------------------------------------------------
+    @app_instance.get(
+        "/applications/{application_id}/audit",
+        response_model=ApplicationAuditResponse,
+        tags=["Audit"],
+    )
+    async def get_application_audit(
+        application_id: str,
+        _current: AuthenticatedOfficer = Depends(require_underwriter),
+        repo: Repository = Depends(get_repository),
+    ) -> ApplicationAuditResponse:
+        app_rec = repo.get_application(application_id)
+        if app_rec is None:
+            raise NotFoundError(f"Application {application_id!r} not found.")
+        events = repo.list_audit_events(entity="application", entity_id=application_id)
+        return ApplicationAuditResponse(
+            application_id=application_id,
+            events=[
+                AuditEventResponse(
+                    seq=e.seq,
+                    ts=e.ts,
+                    actor=e.actor,
+                    action=e.action,
+                    entity=e.entity,
+                    entity_id=e.entity_id,
+                    request_id=e.request_id,
+                    payload=e.payload,
+                    prev_hash=e.prev_hash,
+                    hash=e.hash,
+                )
+                for e in events
+            ],
+        )
+
+    @app_instance.get(
+        "/admin/audit/verify",
+        response_model=AuditVerifyResponse,
+        tags=["Admin"],
+    )
+    async def verify_audit_endpoint(
+        _admin: AuthenticatedOfficer = Depends(require_admin),
+        repo: Repository = Depends(get_repository),
+    ) -> AuditVerifyResponse:
+        events = repo.list_audit_events()
+        valid, broken_seq, message = verify_audit_chain(events)
+        return AuditVerifyResponse(
+            valid=valid,
+            total_entries=len(events),
+            broken_seq=broken_seq,
+            message=message,
+        )
 
     return app_instance
 

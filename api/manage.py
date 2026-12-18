@@ -1,0 +1,255 @@
+"""Management CLI for LendSense Day 20 Postgres schema, officers, and audit chain."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+from pathlib import Path
+import sys
+from typing import Any
+import uuid
+
+from dotenv import load_dotenv
+
+from api.audit import verify_audit_chain
+from api.config import DEFAULT_ENV_PATH, PROJECT_ROOT
+from api.db import SchemaPostgresSaver, create_app_pool, create_checkpoint_pool
+from api.migrations_runner import run_migrations, validate_schema_name
+from api.repository import OfficerRecord, PostgresRepository, utc_now_iso
+from api.security import VALID_ROLES, hash_password, validate_password_policy
+from src.policy_store import load_database_url
+
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+
+
+def _prompt_password_twice(prompt_label: str = "Password") -> str:
+    pw1 = getpass.getpass(f"{prompt_label}: ")
+    validate_password_policy(pw1)
+    pw2 = getpass.getpass(f"Confirm {prompt_label}: ")
+    if pw1 != pw2:
+        raise ValueError("Passwords do not match.")
+    return pw1
+
+
+def create_officer_account(
+    repo: PostgresRepository,
+    *,
+    username: str,
+    password: str,
+    role: str,
+    officer_id: str | None = None,
+    actor: str = "cli",
+) -> OfficerRecord:
+    """Create an officer account with scrypt password hashing and an audit log entry."""
+    clean_user = username.strip()
+    if not clean_user or len(clean_user) > 64:
+        raise ValueError("Username must be 1..64 characters.")
+    if role not in VALID_ROLES:
+        raise ValueError(f"Role must be one of {VALID_ROLES}, got {role!r}")
+    pw_hash = hash_password(password)
+    oid = officer_id or f"OFF-{uuid.uuid4().hex[:8].upper()}"
+    rec = OfficerRecord(
+        id=oid,
+        username=clean_user,
+        password_hash=pw_hash,
+        role=role,
+        active=True,
+        failed_login_count=0,
+        locked_until=None,
+        created_at=utc_now_iso(),
+        last_login_at=None,
+    )
+    created = repo.create_officer(rec)
+    repo.append_audit_event(
+        actor=actor,
+        action="officer_created",
+        entity="officer",
+        entity_id=created.id,
+        request_id=f"cli-{uuid.uuid4().hex[:8]}",
+        payload={"username": created.username, "role": created.role},
+    )
+    return created
+
+
+def purge_demo_records(
+    repo: PostgresRepository,
+    *,
+    demo_mode: bool,
+    yes_i_am_sure: bool,
+    db_url: str,
+    schema: str,
+    actor: str = "cli",
+) -> list[str]:
+    """Delete demo applications, documents, scores, decisions, and checkpoints safely."""
+    if not demo_mode:
+        raise RuntimeError("Refusing purge-demo-data when DEMO_MODE is not true.")
+    if not yes_i_am_sure:
+        raise RuntimeError("Refusing purge-demo-data without --yes-i-am-sure.")
+
+    repo.append_audit_event(
+        actor=actor,
+        action="demo_data_purged",
+        entity="system",
+        entity_id=schema,
+        request_id=f"cli-{uuid.uuid4().hex[:8]}",
+        payload={"schema": schema},
+    )
+    deleted_app_ids = repo.purge_demo_data()
+    if deleted_app_ids:
+        cp_pool = create_checkpoint_pool(db_url=db_url, schema=schema, min_size=1, max_size=2)
+        cp_pool.open(wait=True, timeout=15.0)
+        try:
+            saver = SchemaPostgresSaver(cp_pool, schema=schema)
+            for app_id in deleted_app_ids:
+                saver.delete_thread(app_id)
+        finally:
+            cp_pool.close()
+    return deleted_app_ids
+
+
+def _open_repo_for_schema(schema: str, db_url: str) -> tuple[Any, PostgresRepository]:
+    pool = create_app_pool(db_url=db_url, min_size=1, max_size=4)
+    pool.open(wait=True, timeout=15.0)
+    return pool, PostgresRepository(pool=pool, schema=schema, owns_pool=False)
+
+
+def main(argv: list[str] | None = None) -> int:
+    load_dotenv(DEFAULT_ENV_PATH, override=False)
+
+    parser = argparse.ArgumentParser(description="LendSense Day 20 database and officer CLI.")
+    parser.add_argument(
+        "--schema",
+        default=os.getenv("DB_SCHEMA", "app"),
+        help="Target Postgres schema (default: env DB_SCHEMA or 'app').",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("migrate", help="Apply SQL migrations and initialize PostgresSaver tables.")
+
+    p_create = sub.add_parser("create-officer", help="Create an officer account (prompts password).")
+    p_create.add_argument("--username", required=True)
+    p_create.add_argument("--role", required=True, choices=VALID_ROLES)
+    p_create.add_argument("--id", default=None, help="Optional explicit officer ID (e.g. OFF-01).")
+
+    sub.add_parser("list-officers", help="List officer accounts without password hashes.")
+
+    p_deact = sub.add_parser("deactivate-officer", help="Deactivate an officer account.")
+    p_deact.add_argument("--username", required=True)
+
+    p_reset = sub.add_parser("reset-password", help="Reset an officer password (prompts password).")
+    p_reset.add_argument("--username", required=True)
+
+    sub.add_parser("verify-audit", help="Recompute and verify the entire audit_log hash chain.")
+
+    p_purge = sub.add_parser("purge-demo-data", help="Purge demo applications/docs/scores/decisions/checkpoints.")
+    p_purge.add_argument("--yes-i-am-sure", action="store_true", help="Explicit confirmation flag.")
+
+    args = parser.parse_args(argv)
+    schema = validate_schema_name(args.schema)
+    db_url = load_database_url(env_path=DEFAULT_ENV_PATH)
+
+    if args.command == "migrate":
+        summary = run_migrations(db_url=db_url, schema=schema, setup_checkpointer=True)
+        pool, repo = _open_repo_for_schema(schema, db_url)
+        try:
+            if summary["applied_now"]:
+                repo.append_audit_event(
+                    actor="system",
+                    action="migration_applied",
+                    entity="migration",
+                    entity_id=schema,
+                    request_id=f"cli-{uuid.uuid4().hex[:8]}",
+                    payload={"schema": schema, "applied": summary["applied_now"]},
+                )
+        finally:
+            pool.close()
+        print(f"Schema: {summary['schema']}")
+        print(f"Applied now: {summary['applied_now']}")
+        print(f"Already applied: {summary['already_applied']}")
+        print(f"Tables: {summary['tables']}")
+        return 0
+
+    pool, repo = _open_repo_for_schema(schema, db_url)
+    try:
+        if args.command == "create-officer":
+            pw = _prompt_password_twice("New officer password")
+            created = create_officer_account(
+                repo,
+                username=args.username,
+                password=pw,
+                role=args.role,
+                officer_id=args.id,
+            )
+            print(f"Created officer id={created.id} username={created.username} role={created.role}")
+            return 0
+
+        if args.command == "list-officers":
+            officers = repo.list_officers()
+            if not officers:
+                print("No officers found.")
+                return 0
+            for o in officers:
+                print(
+                    f"{o.id} | username={o.username} | role={o.role} | active={o.active} "
+                    f"| failed={o.failed_login_count} | locked_until={o.locked_until} "
+                    f"| last_login={o.last_login_at}"
+                )
+            return 0
+
+        if args.command == "deactivate-officer":
+            updated = repo.deactivate_officer(args.username)
+            repo.append_audit_event(
+                actor="cli",
+                action="officer_deactivated",
+                entity="officer",
+                entity_id=updated.id,
+                request_id=f"cli-{uuid.uuid4().hex[:8]}",
+                payload={"username": updated.username},
+            )
+            print(f"Deactivated officer id={updated.id} username={updated.username}")
+            return 0
+
+        if args.command == "reset-password":
+            pw = _prompt_password_twice("Replacement password")
+            pw_hash = hash_password(pw)
+            updated = repo.update_officer_password(args.username, pw_hash)
+            repo.append_audit_event(
+                actor="cli",
+                action="officer_password_reset",
+                entity="officer",
+                entity_id=updated.id,
+                request_id=f"cli-{uuid.uuid4().hex[:8]}",
+                payload={"username": updated.username},
+            )
+            print(f"Password reset and lockout cleared for id={updated.id} username={updated.username}")
+            return 0
+
+        if args.command == "verify-audit":
+            entries = repo.list_audit_events()
+            ok, broken_seq, msg = verify_audit_chain(entries)
+            if ok:
+                print(msg)
+                return 0
+            print(f"BROKEN at seq={broken_seq}: {msg}", file=sys.stderr)
+            return 1
+
+        if args.command == "purge-demo-data":
+            demo_mode = os.getenv("DEMO_MODE", "true").strip().lower() in _TRUE_VALUES
+            deleted_ids = purge_demo_records(
+                repo,
+                demo_mode=demo_mode,
+                yes_i_am_sure=bool(args.yes_i_am_sure),
+                db_url=db_url,
+                schema=schema,
+            )
+            print(f"Purged {len(deleted_ids)} demo application(s) and checkpoints in schema {schema!r}.")
+            return 0
+
+        return 1
+    finally:
+        pool.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

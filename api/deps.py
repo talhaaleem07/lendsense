@@ -1,9 +1,10 @@
-"""FastAPI dependency wiring, startup artifact verification, and service lifecycle."""
+"""FastAPI dependency wiring, JWT verification, startup checks, and lifecycle."""
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import hashlib
 import json
 import logging
@@ -11,18 +12,48 @@ import os
 from pathlib import Path
 import sqlite3
 import threading
+import time
 from typing import Any, Callable
 
 from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from langgraph.checkpoint.memory import MemorySaver
 from psycopg_pool import ConnectionPool
 
 from agent.graph import build_agent_graph, open_sqlite_checkpointer
 from agent.nodes import AgentRuntime
 from agent.params import PolicyParams, load_policy_params
 from api.config import Settings, validate_startup_config
-from api.db import PooledPolicyStore, create_neon_pool
-from api.errors import API_LOGGER_NAME, ServiceUnavailableError, scrub_sensitive_text
-from api.repository import Repository, SqliteRepository
+from api.db import (
+    PooledPolicyStore,
+    SchemaPostgresSaver,
+    create_app_pool,
+    create_checkpoint_pool,
+    create_neon_pool,
+)
+from api.errors import (
+    API_LOGGER_NAME,
+    RateLimitError,
+    ServiceUnavailableError,
+    get_current_request_id,
+    scrub_sensitive_text,
+)
+from api.ratelimit import SlidingWindowRateLimiter, extract_client_ip
+from api.repository import (
+    InMemoryRepository,
+    PostgresRepository,
+    Repository,
+    SqliteRepository,
+)
+from api.security import (
+    AuthenticatedOfficer,
+    ForbiddenError,
+    RevocationCache,
+    UnauthorizedError,
+    decode_access_token,
+    require_officer_roles,
+)
+from api.storage import sweep_stale_temp_pdfs
 from src.extract import register_allowed_slip_dir
 from src.llm import LLMClient
 from src.policy_docs import parse_rules
@@ -36,9 +67,14 @@ _CORE_ARTIFACT_KEYS: tuple[str, ...] = (
     "categories",
 )
 
+bearer_scheme = HTTPBearer(
+    auto_error=False,
+    description="Bearer HS256 JWT issued by POST /auth/login.",
+)
+
 
 def file_sha256(path: Path) -> str:
-    """Compute SHA-256 hex digest of a file without loading unnecessary copies."""
+    """Compute SHA-256 hex digest of a file."""
     digest = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(65536), b""):
@@ -111,6 +147,9 @@ class ServiceOverrides:
     checkpointer: Any = None
     enable_rag_answer: bool = True
     use_db_pool: bool | None = None
+    rate_limiter: SlidingWindowRateLimiter | None = None
+    clock: Callable[[], float] | None = None
+    mono_clock: Callable[[], float] | None = None
 
 
 @dataclass
@@ -121,7 +160,11 @@ class AppServices:
     repo: Repository
     runtime: AgentRuntime
     graph: Any
+    checkpointer: Any
     scoring_semaphore: asyncio.Semaphore
+    rate_limiter: SlidingWindowRateLimiter
+    revocation_cache: RevocationCache
+    clock: Callable[[], float]
     artifacts_verified: bool
     model_loaded: bool
     model_hash: str
@@ -133,12 +176,21 @@ class AppServices:
     artifact_problems: list[str] = field(default_factory=list)
     checkpointer_conn: sqlite3.Connection | None = None
     db_pool: ConnectionPool | None = None
+    app_pool: ConnectionPool | None = None
+    cp_pool: ConnectionPool | None = None
     runtime_init_lock: threading.Lock = field(default_factory=threading.Lock)
 
+    def now_dt(self) -> datetime:
+        return datetime.fromtimestamp(float(self.clock()), tz=timezone.utc)
+
     def close(self) -> None:
-        """Close SQLite checkpointer, API repository, and Neon connection pool cleanly."""
+        """Close SQLite/Postgres checkpointer, API repository, and connection pools cleanly."""
         if self.db_pool is not None:
             self.db_pool.close()
+        if self.cp_pool is not None:
+            self.cp_pool.close()
+        if self.app_pool is not None:
+            self.app_pool.close()
         if self.checkpointer_conn is not None:
             self.checkpointer_conn.close()
         self.repo.close()
@@ -155,13 +207,25 @@ def build_app_services(
     settings: Settings,
     overrides: ServiceOverrides | None = None,
 ) -> AppServices:
-    """Validate config, register demo upload dir, verify/load frozen artifacts, and compile graph."""
+    """Validate config, register upload dir, verify frozen artifacts, open pools, and compile graph."""
     validate_startup_config(settings)
     ov = overrides or ServiceOverrides()
     logger = logging.getLogger(API_LOGGER_NAME)
+    wall_clock = ov.clock or time.time
+    mono_clock = ov.mono_clock or time.monotonic
+
+    if settings.checkpoint_backend == "postgres" and settings.web_concurrency > 1:
+        logger.warning(
+            "Multi-worker mode (%d workers) enabled with CHECKPOINT_BACKEND=postgres: "
+            "rate limiting and MAX_CONCURRENT_SCORING semaphore are enforced per-process.",
+            settings.web_concurrency,
+        )
 
     if settings.demo_mode:
         register_allowed_slip_dir(settings.upload_dir)
+        swept = sweep_stale_temp_pdfs(settings.upload_dir)
+        if swept:
+            logger.info("swept_stale_temp_pdfs count=%d", swept)
 
     artifacts_verified, artifact_problems, model_hash = verify_frozen_artifacts(settings)
     if not artifacts_verified and not settings.allow_degraded:
@@ -199,6 +263,32 @@ def build_app_services(
                     raise RuntimeError(f"Failed to initialize Neon pool: {safe_msg}") from None
                 logger.warning("neon_pool_degraded: %s", safe_msg)
 
+    app_pool: ConnectionPool | None = None
+    repo: Repository
+    if ov.repository is not None:
+        repo = ov.repository
+    elif settings.repository_backend == "postgres":
+        app_pool = create_app_pool(min_size=1, max_size=6)
+        app_pool.open(wait=True, timeout=15.0)
+        repo = PostgresRepository(pool=app_pool, schema=settings.db_schema)
+    elif settings.repository_backend == "memory":
+        repo = InMemoryRepository()
+    else:
+        repo = SqliteRepository(settings.api_db_path)
+
+    # Purge expired token revocations at startup (ignore if schema has not been migrated yet only when degraded)
+    try:
+        repo.purge_expired_revocations(now=datetime.fromtimestamp(float(wall_clock()), tz=timezone.utc))
+    except Exception as exc:
+        if app_pool is not None and not settings.allow_degraded:
+            if db_pool is not None:
+                db_pool.close()
+            app_pool.close()
+            safe_msg = scrub_sensitive_text(str(exc))
+            raise RuntimeError(
+                f"Database schema '{settings.db_schema}' is not ready (run python -m api.manage migrate): {safe_msg}"
+            ) from None
+
     runtime = AgentRuntime(
         params=params,
         policy_rules=policy_rules,
@@ -235,20 +325,26 @@ def build_app_services(
             if not settings.allow_degraded:
                 if db_pool is not None:
                     db_pool.close()
+                if app_pool is not None:
+                    app_pool.close()
                 raise RuntimeError(
                     f"Startup aborted: failed to load frozen model artifacts ({type(exc).__name__})."
                 ) from None
 
+    cp_pool: ConnectionPool | None = None
     checkpointer_conn: sqlite3.Connection | None = None
     if ov.checkpointer is not None:
         checkpointer = ov.checkpointer
+    elif settings.checkpoint_backend == "postgres":
+        cp_pool = create_checkpoint_pool(schema=settings.db_schema, min_size=1, max_size=4)
+        cp_pool.open(wait=True, timeout=15.0)
+        checkpointer = SchemaPostgresSaver(cp_pool, schema=settings.db_schema)
+    elif settings.checkpoint_backend == "memory":
+        checkpointer = MemorySaver()
     else:
         checkpointer_conn, checkpointer = open_sqlite_checkpointer(settings.checkpoint_db_path)
 
     graph = build_agent_graph(runtime=runtime, checkpointer=checkpointer)
-    repo: Repository = (
-        ov.repository if ov.repository is not None else SqliteRepository(settings.api_db_path)
-    )
 
     gen_name = (
         ov.llm_client.model_name
@@ -261,12 +357,19 @@ def build_app_services(
         else (os.getenv("GEMINI_EMBEDDING_MODEL", "").strip() or "auto-select")
     )
 
+    limiter = ov.rate_limiter or SlidingWindowRateLimiter(clock=mono_clock)
+    rev_cache = RevocationCache(clock=wall_clock)
+
     return AppServices(
         settings=settings,
         repo=repo,
         runtime=runtime,
         graph=graph,
+        checkpointer=checkpointer,
         scoring_semaphore=asyncio.Semaphore(settings.max_concurrent_scoring),
+        rate_limiter=limiter,
+        revocation_cache=rev_cache,
+        clock=wall_clock,
         artifacts_verified=artifacts_verified,
         model_loaded=model_loaded,
         model_hash=model_hash,
@@ -278,6 +381,8 @@ def build_app_services(
         artifact_problems=artifact_problems,
         checkpointer_conn=checkpointer_conn,
         db_pool=db_pool,
+        app_pool=app_pool,
+        cp_pool=cp_pool,
     )
 
 
@@ -299,6 +404,122 @@ def get_settings_dep(services: AppServices = Depends(get_services)) -> Settings:
     return services.settings
 
 
-def authenticated_officer() -> str | None:
-    """Day 20 authentication hook returning the verified officer identity (None in Day 19)."""
-    return None
+def _enforce_unauth_rate_limit(request: Request, svc: AppServices) -> None:
+    ip = extract_client_ip(request, trust_proxy=svc.settings.trust_proxy)
+    decision = svc.rate_limiter.check_and_hit(
+        f"unauth:{ip}",
+        limit=svc.settings.rate_limit_unauth_per_min,
+        window_seconds=60.0,
+    )
+    if not decision.allowed:
+        svc.repo.append_audit_event(
+            actor="anonymous",
+            action="rate_limit_hit",
+            entity="rate_limit",
+            entity_id="unauth",
+            request_id=get_current_request_id(),
+            payload={"bucket": "unauth", "limit": decision.limit},
+            ts=svc.now_dt(),
+        )
+        raise RateLimitError(
+            "Too many unauthenticated requests. Try again later.",
+            retry_after=decision.retry_after_seconds,
+        )
+
+
+def _record_token_rejected(svc: AppServices, reason: str) -> None:
+    svc.repo.append_audit_event(
+        actor="anonymous",
+        action="token_rejected",
+        entity="auth",
+        entity_id="bearer",
+        request_id=get_current_request_id(),
+        payload={"reason": reason},
+        ts=svc.now_dt(),
+    )
+
+
+def get_current_officer(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    svc: AppServices = Depends(get_services),
+) -> AuthenticatedOfficer:
+    """Validate Bearer HS256 JWT, revocation status, active officer flag, and per-officer rate limit."""
+    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
+        _enforce_unauth_rate_limit(request, svc)
+        _record_token_rejected(svc, "missing_bearer_token")
+        raise UnauthorizedError("Missing Bearer authentication token.", reason="missing_bearer_token")
+
+    try:
+        claims = decode_access_token(
+            credentials.credentials,
+            secret=svc.settings.jwt_secret,
+            clock=svc.clock,
+        )
+    except UnauthorizedError as exc:
+        _enforce_unauth_rate_limit(request, svc)
+        _record_token_rejected(svc, exc.reason)
+        raise
+
+    if svc.revocation_cache.is_cached_revoked(claims.jti) or svc.repo.is_token_revoked(claims.jti):
+        svc.revocation_cache.mark_revoked(claims.jti, float(claims.exp))
+        _enforce_unauth_rate_limit(request, svc)
+        _record_token_rejected(svc, "token_revoked")
+        raise UnauthorizedError("Authentication token has been revoked.", reason="token_revoked")
+
+    officer = svc.repo.get_officer_by_id(claims.sub)
+    if officer is None or not officer.active:
+        _enforce_unauth_rate_limit(request, svc)
+        _record_token_rejected(svc, "inactive_or_unknown_officer")
+        raise UnauthorizedError("Authentication credentials are no longer active.", reason="inactive_officer")
+
+    if officer.role != claims.role:
+        _enforce_unauth_rate_limit(request, svc)
+        _record_token_rejected(svc, "role_claim_mismatch")
+        raise UnauthorizedError("Authentication token role mismatch.", reason="role_claim_mismatch")
+
+    rl = svc.rate_limiter.check_and_hit(
+        f"auth:{officer.id}",
+        limit=svc.settings.rate_limit_auth_per_min,
+        window_seconds=60.0,
+    )
+    if not rl.allowed:
+        svc.repo.append_audit_event(
+            actor=officer.id,
+            action="rate_limit_hit",
+            entity="rate_limit",
+            entity_id=officer.id,
+            request_id=get_current_request_id(),
+            payload={"bucket": "authenticated", "limit": rl.limit},
+            ts=svc.now_dt(),
+        )
+        raise RateLimitError(
+            "Authenticated request rate limit exceeded.",
+            retry_after=rl.retry_after_seconds,
+        )
+
+    return AuthenticatedOfficer(
+        officer_id=officer.id,
+        username=officer.username,
+        role=officer.role,
+        jti=claims.jti,
+        exp=claims.exp,
+    )
+
+
+def require_underwriter(
+    officer: AuthenticatedOfficer = Depends(get_current_officer),
+) -> AuthenticatedOfficer:
+    """Restrict underwriting endpoints to officer and senior_officer roles."""
+    return require_officer_roles(officer, ("officer", "senior_officer"))
+
+
+def require_admin(
+    officer: AuthenticatedOfficer = Depends(get_current_officer),
+) -> AuthenticatedOfficer:
+    """Restrict admin endpoints strictly to admin role."""
+    return require_officer_roles(officer, ("admin",))
+
+
+# Preserve backwards-compatible symbol alias for Day 19 imports
+authenticated_officer = get_current_officer

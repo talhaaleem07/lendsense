@@ -1,4 +1,4 @@
-"""Consistent ErrorResponse handlers, Request-ID ASGI middleware, and JSON logging."""
+"""Consistent ErrorResponse handlers, security headers, Request-ID middleware, and JSON logs."""
 
 from __future__ import annotations
 
@@ -22,8 +22,12 @@ from src.llm import redact_secrets
 from src.policy_store import redact_db_secrets
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_JWT_TOKEN_RE = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}")
+_BEARER_HEADER_RE = re.compile(r"Bearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
 _request_id_ctx: ContextVar[str] = ContextVar("lendsense_request_id", default="-")
 API_LOGGER_NAME = "lendsense.api"
+
+_NO_STORE_PREFIXES = ("/auth/", "/admin/")
 
 
 def get_current_request_id() -> str:
@@ -40,18 +44,23 @@ def sanitize_request_id(candidate: str | None) -> str:
     return str(uuid.uuid4())
 
 
-def scrub_sensitive_text(text: str) -> str:
-    """Redact API keys and Postgres credentials from any diagnostic string."""
+def scrub_sensitive_text(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
+    """Redact API keys, Postgres URLs, JWT secrets, and Bearer tokens from diagnostic strings."""
     env_secrets = [
         os.getenv("GEMINI_API_KEY", ""),
         os.getenv("DATABASE_URL", ""),
+        os.getenv("JWT_SECRET", ""),
+        *[s for s in extra_secrets if s],
     ]
     cleaned = redact_db_secrets(
         text,
         db_url=os.getenv("DATABASE_URL") or None,
         extra_secrets=[s for s in env_secrets if s],
     )
-    return redact_secrets(cleaned, [s for s in env_secrets if s])
+    cleaned = redact_secrets(cleaned, [s for s in env_secrets if s])
+    cleaned = _BEARER_HEADER_RE.sub("Bearer [REDACTED_TOKEN]", cleaned)
+    cleaned = _JWT_TOKEN_RE.sub("[REDACTED_JWT]", cleaned)
+    return cleaned
 
 
 class JsonLogFormatter(logging.Formatter):
@@ -100,6 +109,7 @@ class APIError(Exception):
         status_code: int | None = None,
         code: str | None = None,
         details: Any = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         if status_code is not None:
@@ -108,6 +118,7 @@ class APIError(Exception):
             self.code = code
         self.message = message
         self.details = details
+        self.headers = dict(headers or {})
 
 
 class NotFoundError(APIError):
@@ -151,10 +162,25 @@ class DecisionRefusedError(APIError):
 
 
 class RateLimitError(APIError):
-    """Reserved for Day 20 rate limiting."""
+    """429 rate-limit / lockout response carrying Retry-After."""
 
     status_code = 429
     code = "rate_limited"
+
+    def __init__(
+        self,
+        message: str = "Rate limit exceeded. Try again later.",
+        *,
+        retry_after: int = 60,
+        details: Any = None,
+    ) -> None:
+        super().__init__(
+            message,
+            status_code=429,
+            code="rate_limited",
+            details=details,
+            headers={"Retry-After": str(max(1, int(retry_after)))},
+        )
 
 
 class ServiceUnavailableError(APIError):
@@ -195,6 +221,25 @@ def build_error_payload(
     return {"error": error_obj}
 
 
+def _needs_no_store(path: str) -> bool:
+    if path.startswith(_NO_STORE_PREFIXES):
+        return True
+    if path.startswith("/applications/") and path.endswith("/review"):
+        return True
+    return False
+
+
+def _security_headers_for_path(path: str) -> list[tuple[bytes, bytes]]:
+    headers: list[tuple[bytes, bytes]] = [
+        (b"x-content-type-options", b"nosniff"),
+        (b"x-frame-options", b"DENY"),
+        (b"referrer-policy", b"no-referrer"),
+    ]
+    if _needs_no_store(path):
+        headers.append((b"cache-control", b"no-store"))
+    return headers
+
+
 def _error_response(
     *,
     status_code: int,
@@ -202,7 +247,21 @@ def _error_response(
     message: str,
     request_id: str,
     details: Any = None,
+    extra_headers: dict[str, str] | None = None,
+    path: str = "",
 ) -> JSONResponse:
+    headers: dict[str, str] = {
+        "X-Request-ID": request_id,
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+    }
+    if _needs_no_store(path):
+        headers["Cache-Control"] = "no-store"
+    if status_code == 401:
+        headers.setdefault("WWW-Authenticate", "Bearer")
+    if extra_headers:
+        headers.update(extra_headers)
     return JSONResponse(
         status_code=status_code,
         content=build_error_payload(
@@ -211,12 +270,12 @@ def _error_response(
             request_id=request_id,
             details=details,
         ),
-        headers={"X-Request-ID": request_id},
+        headers=headers,
     )
 
 
 class RequestIDLoggingMiddleware:
-    """ASGI middleware setting X-Request-ID and emitting structured request logs."""
+    """ASGI middleware setting X-Request-ID, security headers, and JSON logs."""
 
     def __init__(self, app: ASGIApp, *, logger: logging.Logger | None = None) -> None:
         self.app = app
@@ -227,6 +286,7 @@ class RequestIDLoggingMiddleware:
             await self.app(scope, receive, send)
             return
 
+        path = str(scope.get("path", ""))
         raw_headers = dict(scope.get("headers") or [])
         client_req_id = raw_headers.get(b"x-request-id", b"").decode("latin-1") or None
         req_id = sanitize_request_id(client_req_id)
@@ -241,18 +301,21 @@ class RequestIDLoggingMiddleware:
         async def send_wrapper(message: Message) -> None:
             if message["type"] == "http.response.start":
                 status_holder["status"] = int(message["status"])
-                headers = list(message.get("headers") or [])
+                sec_headers = _security_headers_for_path(path)
+                skip_names = {b"x-request-id"} | {k for k, _ in sec_headers}
                 headers = [
-                    (k, v) for (k, v) in headers if k.lower() != b"x-request-id"
+                    (k, v)
+                    for (k, v) in (message.get("headers") or [])
+                    if k.lower() not in skip_names
                 ]
                 headers.append((b"x-request-id", req_id.encode("ascii")))
+                headers.extend(sec_headers)
                 message["headers"] = headers
             await send(message)
 
         try:
             await self.app(scope, receive, send_wrapper)
         except Exception:
-            # Let exception handler or ASGI error boundary produce response; never log bodies/secrets.
             status_holder["status"] = 500
             raise
         finally:
@@ -262,7 +325,7 @@ class RequestIDLoggingMiddleware:
                 extra={
                     "request_id": req_id,
                     "method": scope.get("method", ""),
-                    "path": scope.get("path", ""),
+                    "path": path,
                     "status": status_holder["status"],
                     "latency_ms": latency_ms,
                 },
@@ -282,6 +345,8 @@ def register_exception_handlers(app: FastAPI) -> None:
             message=exc.message,
             request_id=req_id,
             details=exc.details,
+            extra_headers=exc.headers,
+            path=request.url.path,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -305,6 +370,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             message="Request validation failed.",
             request_id=req_id,
             details=flattened,
+            path=request.url.path,
         )
 
     @app.exception_handler(StarletteHTTPException)
@@ -313,6 +379,8 @@ def register_exception_handlers(app: FastAPI) -> None:
     ) -> JSONResponse:
         req_id = _resolve_request_id(request)
         code_map = {
+            401: "unauthorized",
+            403: "forbidden",
             404: "not_found",
             405: "method_not_allowed",
             409: "conflict",
@@ -330,6 +398,8 @@ def register_exception_handlers(app: FastAPI) -> None:
             code=code,
             message=msg,
             request_id=req_id,
+            extra_headers=dict(getattr(exc, "headers", None) or {}),
+            path=request.url.path,
         )
 
     @app.exception_handler(Exception)
@@ -351,4 +421,5 @@ def register_exception_handlers(app: FastAPI) -> None:
             code="internal_error",
             message="An unexpected internal error occurred.",
             request_id=req_id,
+            path=request.url.path,
         )
