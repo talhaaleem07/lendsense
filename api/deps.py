@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -174,6 +174,11 @@ class AppServices:
     generation_model_name: str
     embedding_model_name: str
     artifact_problems: list[str] = field(default_factory=list)
+    policy_rules_list: tuple[dict[str, Any], ...] = ()
+    policy_rules_by_id: dict[str, dict[str, Any]] = field(default_factory=dict)
+    t_low_percent: float = 13.2
+    t_high_percent: float = 29.0
+    background_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
     checkpointer_conn: sqlite3.Connection | None = None
     db_pool: ConnectionPool | None = None
     app_pool: ConnectionPool | None = None
@@ -276,9 +281,14 @@ def build_app_services(
     else:
         repo = SqliteRepository(settings.api_db_path)
 
-    # Purge expired token revocations at startup (ignore if schema has not been migrated yet only when degraded)
+    now_dt = datetime.fromtimestamp(float(wall_clock()), tz=timezone.utc)
+    # Purge expired token revocations & stale claims at startup (ignore only if degraded & unmigrated)
     try:
-        repo.purge_expired_revocations(now=datetime.fromtimestamp(float(wall_clock()), tz=timezone.utc))
+        repo.purge_expired_revocations(now=now_dt)
+        repo.recover_stale_scoring_claims(
+            stale_before=now_dt - timedelta(minutes=settings.score_stale_minutes),
+            now=now_dt,
+        )
     except Exception as exc:
         if app_pool is not None and not settings.allow_degraded:
             if db_pool is not None:
@@ -309,10 +319,16 @@ def build_app_services(
     model_loaded = False
     model_version = "unavailable"
     calibrator_version = "unavailable"
+    t_low_val = float(params.t_low)
+    t_high_val = float(params.t_high)
     if artifacts_verified:
         try:
             meta, _cats = runtime.get_meta_and_categories()
             thresholds = runtime.get_thresholds()
+            if "t_low" in thresholds:
+                t_low_val = float(thresholds["t_low"])
+            if "t_high" in thresholds:
+                t_high_val = float(thresholds["t_high"])
             if ov.fake_scorer is None:
                 runtime.get_booster_and_calibrator()
             model_loaded = True
@@ -359,6 +375,18 @@ def build_app_services(
 
     limiter = ov.rate_limiter or SlidingWindowRateLimiter(clock=mono_clock)
     rev_cache = RevocationCache(clock=wall_clock)
+    cached_rules = tuple(
+        {
+            "rule_id": str(r["rule_id"]),
+            "section_number": int(r["section_number"]),
+            "section_title": str(r["section_title"]),
+            "title": str(r["title"]),
+            "body": str(r["body"]),
+            "tags": [str(t) for t in (r.get("tags") or [])],
+        }
+        for r in policy_rules
+    )
+    rules_index = {r["rule_id"]: r for r in cached_rules}
 
     return AppServices(
         settings=settings,
@@ -379,6 +407,10 @@ def build_app_services(
         generation_model_name=gen_name,
         embedding_model_name=emb_name,
         artifact_problems=artifact_problems,
+        policy_rules_list=cached_rules,
+        policy_rules_by_id=rules_index,
+        t_low_percent=round(t_low_val * 100.0, 1),
+        t_high_percent=round(t_high_val * 100.0, 1),
         checkpointer_conn=checkpointer_conn,
         db_pool=db_pool,
         app_pool=app_pool,

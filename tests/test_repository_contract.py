@@ -350,6 +350,15 @@ def test_shared_repository_contract(contract_repo: tuple[Repository, str]) -> No
     with pytest.raises(InvalidStateError):
         repo.update_status(app.application_id, "received")
 
+    # Enriched list metadata (Day 21 A2)
+    enriched, e_total = repo.list_applications_enriched(limit=10, offset=0)
+    assert e_total >= 1
+    e_row = next(x for x in enriched if x.record.application_id == app.application_id)
+    assert e_row.latest_document_version == 2
+    assert e_row.latest_zone == "high"
+    assert e_row.latest_recommendation == "recommend_decline"
+    assert e_row.requires_second_review is True
+
     # Audit append & verify
     e1 = repo.append_audit_event(
         actor=off1.id,

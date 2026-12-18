@@ -1,0 +1,412 @@
+import type { NextResponse } from "next/server";
+import {
+  ALLOWED_APPLICATION_ID_RE,
+  ALLOWED_RULE_ID_RE,
+  CSRF_HEADER_NAME,
+  CSRF_HEADER_VALUE,
+  SESSION_COOKIE_NAME,
+} from "@/lib/constants";
+import { ErrorResponseSchema, type ErrorResponse } from "@/lib/schemas";
+
+const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "host",
+  "cookie",
+  "set-cookie",
+]);
+
+const SAFE_ERROR_CODES = new Set([
+  "not_found",
+  "invalid_state",
+  "conflict",
+  "payload_too_large",
+  "unsupported_media_type",
+  "validation_error",
+  "demo_document_rejected",
+  "decision_refused",
+  "rate_limited",
+  "unauthorized",
+  "forbidden",
+  "service_unavailable",
+  "timeout",
+  "internal_error",
+  "backend_unreachable",
+  "upstream_timeout",
+  "csrf_rejected",
+  "invalid_upstream_response",
+]);
+
+export function sanitizeRequestId(candidate: string | null | undefined): string {
+  if (candidate) {
+    const trimmed = candidate.trim();
+    if (REQUEST_ID_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return crypto.randomUUID();
+}
+
+export function sanitizeNextPath(candidate: string | null | undefined): string {
+  if (!candidate) {
+    return "/applications";
+  }
+  const trimmed = candidate.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 200 ||
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("\r") ||
+    trimmed.includes("\n") ||
+    trimmed.startsWith("/api/") ||
+    trimmed.startsWith("/login")
+  ) {
+    return "/applications";
+  }
+  return trimmed;
+}
+
+export interface BffRouteMatch {
+  upstreamPath: string;
+  requiresAuth: boolean;
+  isMultipartUpload: boolean;
+  allowedQueryKeys: readonly string[];
+  timeoutMs: number;
+}
+
+/**
+ * Strict method + path allow-list for /api/bff/[...path].
+ * Auth routes (/auth/*) are deliberately excluded here and handled only by /api/auth/*.
+ */
+export function matchBffRoute(
+  method: string,
+  rawSegments: string[]
+): BffRouteMatch | null {
+  const m = method.toUpperCase();
+  const segments = rawSegments.map((s) => s.trim());
+  if (segments.some((s) => !s || s === "." || s === ".." || s.includes("/"))) {
+    return null;
+  }
+
+  if (m === "GET" && segments.length === 1 && segments[0] === "health") {
+    return {
+      upstreamPath: "/health",
+      requiresAuth: false,
+      isMultipartUpload: false,
+      allowedQueryKeys: [],
+      timeoutMs: 12_000,
+    };
+  }
+
+  if (segments.length === 1 && segments[0] === "applications") {
+    if (m === "GET") {
+      return {
+        upstreamPath: "/applications",
+        requiresAuth: true,
+        isMultipartUpload: false,
+        allowedQueryKeys: ["status", "limit", "offset"],
+        timeoutMs: 25_000,
+      };
+    }
+    if (m === "POST") {
+      return {
+        upstreamPath: "/applications",
+        requiresAuth: true,
+        isMultipartUpload: false,
+        allowedQueryKeys: [],
+        timeoutMs: 25_000,
+      };
+    }
+    return null;
+  }
+
+  if (segments.length === 2 && segments[0] === "applications") {
+    const appId = segments[1]!;
+    if (!ALLOWED_APPLICATION_ID_RE.test(appId)) {
+      return null;
+    }
+    if (m === "GET") {
+      return {
+        upstreamPath: `/applications/${encodeURIComponent(appId)}`,
+        requiresAuth: true,
+        isMultipartUpload: false,
+        allowedQueryKeys: [],
+        timeoutMs: 25_000,
+      };
+    }
+    return null;
+  }
+
+  if (segments.length === 3 && segments[0] === "applications") {
+    const appId = segments[1]!;
+    const sub = segments[2]!;
+    if (!ALLOWED_APPLICATION_ID_RE.test(appId)) {
+      return null;
+    }
+    const base = `/applications/${encodeURIComponent(appId)}`;
+    if (m === "POST" && sub === "documents") {
+      return {
+        upstreamPath: `${base}/documents`,
+        requiresAuth: true,
+        isMultipartUpload: true,
+        allowedQueryKeys: [],
+        timeoutMs: 40_000,
+      };
+    }
+    if (m === "POST" && sub === "score") {
+      return {
+        upstreamPath: `${base}/score`,
+        requiresAuth: true,
+        isMultipartUpload: false,
+        allowedQueryKeys: ["force", "wait"],
+        timeoutMs: 130_000,
+      };
+    }
+    if (m === "GET" && sub === "review") {
+      return {
+        upstreamPath: `${base}/review`,
+        requiresAuth: true,
+        isMultipartUpload: false,
+        allowedQueryKeys: [],
+        timeoutMs: 25_000,
+      };
+    }
+    if (m === "POST" && sub === "decision") {
+      return {
+        upstreamPath: `${base}/decision`,
+        requiresAuth: true,
+        isMultipartUpload: false,
+        allowedQueryKeys: [],
+        timeoutMs: 45_000,
+      };
+    }
+    if (m === "GET" && sub === "audit") {
+      return {
+        upstreamPath: `${base}/audit`,
+        requiresAuth: true,
+        isMultipartUpload: false,
+        allowedQueryKeys: [],
+        timeoutMs: 25_000,
+      };
+    }
+    return null;
+  }
+
+  if (m === "GET" && segments[0] === "policy" && segments[1] === "rules") {
+    if (segments.length === 2) {
+      return {
+        upstreamPath: "/policy/rules",
+        requiresAuth: true,
+        isMultipartUpload: false,
+        allowedQueryKeys: [],
+        timeoutMs: 15_000,
+      };
+    }
+    if (segments.length === 3 && ALLOWED_RULE_ID_RE.test(segments[2]!)) {
+      return {
+        upstreamPath: `/policy/rules/${encodeURIComponent(segments[2]!)}`,
+        requiresAuth: true,
+        isMultipartUpload: false,
+        allowedQueryKeys: [],
+        timeoutMs: 15_000,
+      };
+    }
+    return null;
+  }
+
+  if (
+    m === "GET" &&
+    segments.length === 3 &&
+    segments[0] === "admin" &&
+    segments[1] === "audit" &&
+    segments[2] === "verify"
+  ) {
+    return {
+      upstreamPath: "/admin/audit/verify",
+      requiresAuth: true,
+      isMultipartUpload: false,
+      allowedQueryKeys: [],
+      timeoutMs: 25_000,
+    };
+  }
+
+  return null;
+}
+
+export function filterQueryString(
+  searchParams: URLSearchParams,
+  allowedKeys: readonly string[]
+): string {
+  if (allowedKeys.length === 0) {
+    return "";
+  }
+  const out = new URLSearchParams();
+  for (const key of allowedKeys) {
+    const val = searchParams.get(key);
+    if (val !== null && val !== "") {
+      out.set(key, val);
+    }
+  }
+  const qs = out.toString();
+  return qs ? `?${qs}` : "";
+}
+
+export function stripHopByHopHeaders(source: Headers): Headers {
+  const cleaned = new Headers();
+  source.forEach((value, key) => {
+    if (!HOP_BY_HOP_HEADERS.has(key.toLowerCase())) {
+      cleaned.set(key, value);
+    }
+  });
+  return cleaned;
+}
+
+export function validateCsrfRequest(request: Request): { ok: true } | { ok: false; reason: string } {
+  const customHeader = request.headers.get(CSRF_HEADER_NAME);
+  if (customHeader !== CSRF_HEADER_VALUE) {
+    return { ok: false, reason: "Missing or invalid X-Requested-With header." };
+  }
+
+  const secFetchSite = request.headers.get("sec-fetch-site");
+  if (secFetchSite && secFetchSite !== "same-origin") {
+    return { ok: false, reason: "Cross-site Sec-Fetch-Site rejected." };
+  }
+
+  const origin = request.headers.get("origin");
+  if (!origin && secFetchSite !== "same-origin") {
+    return { ok: false, reason: "Missing Origin or Sec-Fetch-Site header." };
+  }
+
+  if (origin) {
+    const hostHeader =
+      request.headers.get("x-forwarded-host") ??
+      request.headers.get("host") ??
+      new URL(request.url).host;
+    const protoHeader =
+      request.headers.get("x-forwarded-proto") ??
+      new URL(request.url).protocol.replace(/:$/, "");
+    const primaryHost = hostHeader.split(",")[0]?.trim() ?? "";
+    const primaryProto = protoHeader.split(",")[0]?.trim() || "http";
+    const expectedOrigin = `${primaryProto}://${primaryHost}`;
+    const urlOrigin = new URL(request.url).origin;
+    if (origin !== expectedOrigin && origin !== urlOrigin) {
+      return { ok: false, reason: "Cross-origin Origin header rejected." };
+    }
+  }
+
+  return { ok: true };
+}
+
+export function buildSessionCookieOptions(maxAgeSeconds: number, isProduction = process.env.NODE_ENV === "production") {
+  const boundedMaxAge = Math.max(1, Math.floor(maxAgeSeconds));
+  return {
+    name: SESSION_COOKIE_NAME,
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: "strict" as const,
+    path: "/",
+    maxAge: boundedMaxAge,
+  };
+}
+
+export function applySessionCookie(
+  response: NextResponse,
+  token: string,
+  expiresInSeconds: number
+): void {
+  const opts = buildSessionCookieOptions(expiresInSeconds);
+  response.cookies.set(opts.name, token, {
+    httpOnly: opts.httpOnly,
+    secure: opts.secure,
+    sameSite: opts.sameSite,
+    path: opts.path,
+    maxAge: opts.maxAge,
+  });
+}
+
+export function clearSessionCookie(response: NextResponse): void {
+  const isProd = process.env.NODE_ENV === "production";
+  response.cookies.set(SESSION_COOKIE_NAME, "", {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: "strict",
+    path: "/",
+    maxAge: 0,
+  });
+}
+
+export function buildSafeErrorEnvelope(
+  code: string,
+  message: string,
+  requestId: string,
+  details?: unknown
+): ErrorResponse {
+  const safeCode = SAFE_ERROR_CODES.has(code) ? code : "internal_error";
+  return {
+    error: {
+      code: safeCode,
+      message,
+      ...(details !== undefined ? { details } : {}),
+      request_id: requestId,
+    },
+  };
+}
+
+export function mapUpstreamErrorPayload(
+  status: number,
+  rawBody: unknown,
+  requestId: string
+): ErrorResponse {
+  const parsed = ErrorResponseSchema.safeParse(rawBody);
+  if (parsed.success) {
+    return {
+      error: {
+        code: SAFE_ERROR_CODES.has(parsed.data.error.code)
+          ? parsed.data.error.code
+          : "internal_error",
+        message: parsed.data.error.message,
+        ...(parsed.data.error.details !== undefined
+          ? { details: parsed.data.error.details }
+          : {}),
+        request_id: parsed.data.error.request_id || requestId,
+      },
+    };
+  }
+  const fallbackMessage =
+    status === 401
+      ? "Authentication required."
+      : status === 403
+      ? "Operation not permitted for this role."
+      : status === 404
+      ? "Requested resource was not found."
+      : status === 413
+      ? "Uploaded payload exceeds the 2 MB limit."
+      : status === 429
+      ? "Rate limit exceeded. Try again later."
+      : status >= 500
+      ? "Upstream service is temporarily unavailable."
+      : "Request could not be processed.";
+  const fallbackCode =
+    status === 401
+      ? "unauthorized"
+      : status === 403
+      ? "forbidden"
+      : status === 404
+      ? "not_found"
+      : status === 413
+      ? "payload_too_large"
+      : status === 429
+      ? "rate_limited"
+      : "service_unavailable";
+  return buildSafeErrorEnvelope(fallbackCode, fallbackMessage, requestId);
+}

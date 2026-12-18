@@ -109,3 +109,64 @@ Invalid transitions raise `409 invalid_state` containing `current_status`, `atte
 - **RBAC Enforcement:** Policy-derived role matrix (`policy/lending_policy.md` Sections 8 & 10) enforced centrally in `require_underwriter`, `require_admin`, and `authorize_decision_submission` (`403 forbidden` on role violations). See [security_design.md](security_design.md).
 - **Security Headers & Docs Toggle:** Middleware adds `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on `/auth/*`, `/applications/*/review`, and `/admin/*`. `/docs`, `/redoc`, and `/openapi.json` are served only when `DOCS_ENABLED=true`.
 - **Management CLI (`python -m api.manage`):** Provides `migrate`, `create-officer`, `list-officers`, `deactivate-officer`, `reset-password`, `verify-audit`, and `purge-demo-data --yes-i-am-sure` (`DEMO_MODE=true` required), with `--schema` / `DB_SCHEMA` support and `getpass` password prompts.
+
+---
+
+## 9. Day 21 API Additions (A1–A3)
+
+### 9.1 Asynchronous Scoring (`POST /applications/{application_id}/score?wait=false`) & Stale-Claim Recovery (A1)
+
+- `POST /applications/{id}/score` accepts an optional boolean query parameter `wait` (default `true`, preserving synchronous `200 ScoreResult` behavior).
+- When `wait=false`:
+  - Cache hits (`pending_review` matching `document_sha256`, `policy_version`, `model_hash`, with `force=false`) still return `200` synchronously with `X-Cache: hit`.
+  - Otherwise, the handler runs the exact same rate-limit (`rate_limit_score_per_min`), artifact-health, and atomic `claim_for_scoring` checks, spawns a background `asyncio` task constrained by `scoring_semaphore` (`MAX_CONCURRENT_SCORING`) and `score_timeout_seconds` (`SCORE_TIMEOUT_SECONDS`), and immediately responds **`202 Accepted`** with `ScoreAcceptedResponse { application_id, status: "scoring" }`.
+- **Failure Recovery & `last_score_error`:** Background timeouts (`scoring_timeout`), LLM auth errors (`llm_auth_error`), cancellations (`scoring_cancelled`), or unexpected graph errors (`scoring_failed`) release the application back to `document_uploaded` and append an audit event carrying a short safe error code (never secrets, paths, or traces). `GET /applications/{id}` exposes `last_score_error` (derived from `audit_log` while `status == "document_uploaded"`, requiring no schema migration on `app`).
+- **Stale-Claim Recovery (`SCORE_STALE_MINUTES`, default `10`):** At startup (lifespan boot) and periodically via a background reaper task, applications stuck in `"scoring"` longer than `SCORE_STALE_MINUTES` are reset to `document_uploaded` with an audit event (`score_stale_recovered`) so interrupted worker processes cannot strand applications.
+
+```mermaid
+sequenceDiagram
+    participant UI as "Officer Browser"
+    participant BFF as "Next.js BFF"
+    participant API as "FastAPI API"
+    participant DB as "Postgres / MemoryRepo"
+    participant Agent as "LangGraph Worker"
+
+    UI->>BFF: "POST /api/bff/applications/{id}/score?wait=false"
+    BFF->>API: "POST /applications/{id}/score?wait=false (Bearer JWT)"
+    API->>DB: "SELECT ... FOR UPDATE claim_for_scoring -> scoring"
+    DB-->>API: "Claimed"
+    API-->>Agent: "Create background task under scoring_semaphore"
+    API-->>BFF: "202 {application_id, status: scoring}"
+    BFF-->>UI: "202 Accepted"
+    loop Every 2s (paused when hidden, max 3m)
+        UI->>BFF: "GET /api/bff/applications/{id}"
+        BFF->>API: "GET /applications/{id}"
+        API-->>BFF: "200 {status: scoring | pending_review | document_uploaded, last_score_error}"
+        BFF-->>UI: "200 Detail payload"
+    end
+    alt Scoring succeeds
+        Agent->>DB: "Persist score_result + transition to pending_review"
+    else Timeout / error / crash
+        Agent->>DB: "Reset to document_uploaded + audit error code (or stale-claim reaper after SCORE_STALE_MINUTES)"
+    end
+```
+
+### 9.2 Enriched Application List Fields (A2)
+
+- `GET /applications` items (`ApplicationSummary`) now include backward-compatible summary columns alongside `application_id`, `status`, applicant summary, and `created_at`:
+  - `updated_at` (`datetime`)
+  - `latest_document_version` (`int | null`)
+  - `latest_zone` (`"low" | "medium" | "high" | null`)
+  - `latest_recommendation` (`string | null`)
+  - `requires_second_review` (`bool | null`)
+- Both `InMemoryRepository`, `SqliteRepository`, and `PostgresRepository` populate these fields in a single list query (left lateral / subquery joins in Postgres) so the `/applications` table needs zero `N+1` follow-up requests.
+
+### 9.3 Policy Rules Read-Only Endpoints (A3)
+
+| Method & Path | Auth / Role | Purpose | Key Status Codes |
+|---|---|---|---|
+| `GET /policy/rules` | Any valid JWT (`officer`, `senior_officer`, `admin`) | Return all `56` parsed rules from `policy/lending_policy.md`, `policy_version`, and loaded display thresholds (`t_low_percent: 13.2`, `t_high_percent: 29.0`) | `200`, `401`, `429` |
+| `GET /policy/rules/{rule_id}` | Any valid JWT (`officer`, `senior_officer`, `admin`) | Return a single cached rule matching strict pattern `^R-\d{1,2}\.\d{1,2}$` | `200`, `401`, `404` (`not_found`), `422` (`validation_error`), `429` |
+
+- Rules are parsed once at application startup (`src/policy_docs.parse_rules`) and cached in memory (`AppServices`), requiring **zero database access** and keeping `public.policy_rules` strictly untouched.
+- `reports/openapi.json` has been regenerated (`python -m api.export_openapi`) to include `wait`, `ScoreAcceptedResponse`, `last_score_error`, enriched `ApplicationSummary`, and the `/policy/rules` schemas.

@@ -117,6 +117,7 @@ class Settings:
     max_upload_bytes: int = 2 * 1024 * 1024
     max_concurrent_scoring: int = 2
     score_timeout_seconds: float = 120.0
+    score_stale_minutes: float = 10.0
     log_level: str = "INFO"
     allow_degraded: bool = False
     host: str = "127.0.0.1"
@@ -200,6 +201,8 @@ def validate_startup_config(settings: Settings) -> Settings:
         raise ValueError("MAX_CONCURRENT_SCORING must be >= 1.")
     if settings.score_timeout_seconds <= 0:
         raise ValueError("SCORE_TIMEOUT_SECONDS must be > 0.")
+    if settings.score_stale_minutes <= 0:
+        raise ValueError("SCORE_STALE_MINUTES must be > 0.")
     if settings.log_level.upper() not in _VALID_LOG_LEVELS:
         raise ValueError(f"Invalid LOG_LEVEL: {settings.log_level!r}")
     for rl_name, rl_val in (
@@ -281,6 +284,9 @@ def load_settings(
         ),
         score_timeout_seconds=_parse_float(
             _get("SCORE_TIMEOUT_SECONDS"), name="SCORE_TIMEOUT_SECONDS", default=120.0, min_value=0.0
+        ),
+        score_stale_minutes=_parse_float(
+            _get("SCORE_STALE_MINUTES"), name="SCORE_STALE_MINUTES", default=10.0, min_value=0.0
         ),
         log_level=str(_get("LOG_LEVEL") or "INFO").strip().upper() or "INFO",
         allow_degraded=_parse_bool(_get("ALLOW_DEGRADED"), name="ALLOW_DEGRADED", default=False),

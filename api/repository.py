@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 import threading
 from typing import Any, Callable, Protocol, TypeVar
+import uuid
 import zlib
 
 import psycopg
@@ -103,6 +104,32 @@ class ApplicationRecord:
     created_by: str = "system"
     active_thread_id: str | None = None
     seq: int = 0
+
+
+@dataclass
+class ApplicationListRow:
+    """Enriched application summary row returned by list_applications_enriched."""
+
+    record: ApplicationRecord
+    latest_document_version: int | None = None
+    latest_zone: str | None = None
+    latest_recommendation: str | None = None
+    requires_second_review: bool | None = None
+
+
+def _resolve_last_score_error(
+    current_status: str, events: list[AuditEntry]
+) -> str | None:
+    """Derive latest scoring failure code only while awaiting re-score after failure."""
+    if current_status != "document_uploaded":
+        return None
+    for ev in reversed(events):
+        if ev.action in ("score_failed", "score_stale_recovered"):
+            code = ev.payload.get("code")
+            return str(code) if code else "scoring_failed"
+        if ev.action in ("score_run", "document_uploaded"):
+            return None
+    return None
 
 
 @dataclass
@@ -229,6 +256,15 @@ class Repository(Protocol):
     ) -> tuple[list[ApplicationRecord], int]:
         ...
 
+    def list_applications_enriched(
+        self,
+        *,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[ApplicationListRow], int]:
+        ...
+
     def add_document(self, application_id: str, doc: DocumentRecord) -> DocumentRecord:
         ...
 
@@ -236,11 +272,32 @@ class Repository(Protocol):
         ...
 
     def claim_for_scoring(
-        self, application_id: str, *, allow_rescore: bool = False
+        self,
+        application_id: str,
+        *,
+        allow_rescore: bool = False,
+        now: datetime | None = None,
     ) -> tuple[ApplicationRecord, str]:
         ...
 
-    def release_scoring_claim(self, application_id: str, restore_status: str) -> None:
+    def release_scoring_claim(
+        self,
+        application_id: str,
+        restore_status: str,
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        ...
+
+    def recover_stale_scoring_claims(
+        self,
+        *,
+        stale_before: datetime,
+        now: datetime | None = None,
+    ) -> list[str]:
+        ...
+
+    def get_last_score_error(self, application_id: str) -> str | None:
         ...
 
     def save_score_result(
@@ -451,6 +508,33 @@ class InMemoryRepository:
             sliced = items[offset : offset + limit]
             return [replace(a, model_inputs=dict(a.model_inputs)) for a in sliced], total
 
+    def list_applications_enriched(
+        self,
+        *,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[ApplicationListRow], int]:
+        records, total = self.list_applications(status=status, limit=limit, offset=offset)
+        out: list[ApplicationListRow] = []
+        with self._lock:
+            for rec in records:
+                docs = self._docs.get(rec.application_id) or []
+                latest_ver = docs[-1].version if docs else None
+                cur_score = self.get_score_result(rec.application_id)
+                out.append(
+                    ApplicationListRow(
+                        record=rec,
+                        latest_document_version=latest_ver,
+                        latest_zone=str(cur_score.payload.get("zone")) if cur_score else None,
+                        latest_recommendation=str(cur_score.payload.get("recommendation")) if cur_score else None,
+                        requires_second_review=bool(cur_score.payload.get("requires_second_review"))
+                        if cur_score
+                        else None,
+                    )
+                )
+        return out, total
+
     def add_document(self, application_id: str, doc: DocumentRecord) -> DocumentRecord:
         with self._lock:
             app = self._apps.get(application_id)
@@ -481,7 +565,11 @@ class InMemoryRepository:
             return replace(docs[-1])
 
     def claim_for_scoring(
-        self, application_id: str, *, allow_rescore: bool = False
+        self,
+        application_id: str,
+        *,
+        allow_rescore: bool = False,
+        now: datetime | None = None,
     ) -> tuple[ApplicationRecord, str]:
         with self._lock:
             app = self._apps.get(application_id)
@@ -513,15 +601,59 @@ class InMemoryRepository:
                 )
             prev_status = app.status
             app.status = "scoring"
-            app.updated_at = utc_now_iso()
+            app.updated_at = (_as_utc_dt(now) or utc_now_dt()).isoformat()
             return replace(app, model_inputs=dict(app.model_inputs)), prev_status
 
-    def release_scoring_claim(self, application_id: str, restore_status: str) -> None:
+    def release_scoring_claim(
+        self,
+        application_id: str,
+        restore_status: str,
+        *,
+        now: datetime | None = None,
+    ) -> None:
         with self._lock:
             app = self._apps.get(application_id)
             if app is not None and app.status == "scoring":
                 app.status = restore_status
-                app.updated_at = utc_now_iso()
+                app.updated_at = (_as_utc_dt(now) or utc_now_dt()).isoformat()
+
+    def recover_stale_scoring_claims(
+        self,
+        *,
+        stale_before: datetime,
+        now: datetime | None = None,
+    ) -> list[str]:
+        cutoff = _as_utc_dt(stale_before) or utc_now_dt()
+        now_dt = _as_utc_dt(now) or utc_now_dt()
+        recovered: list[str] = []
+        with self._lock:
+            for app_id, app in self._apps.items():
+                if app.status == "scoring":
+                    updated_dt = _as_utc_dt(app.updated_at)
+                    if updated_dt is not None and updated_dt <= cutoff:
+                        app.status = "document_uploaded"
+                        app.updated_at = now_dt.isoformat()
+                        recovered.append(app_id)
+        for app_id in recovered:
+            self.append_audit_event(
+                actor="system",
+                action="score_stale_recovered",
+                entity="application",
+                entity_id=app_id,
+                request_id=f"stale-{uuid.uuid4().hex[:8]}",
+                payload={"code": "scoring_stale_timeout", "stale_before": cutoff.isoformat()},
+                ts=now_dt,
+            )
+        return recovered
+
+    def get_last_score_error(self, application_id: str) -> str | None:
+        with self._lock:
+            app = self._apps.get(application_id)
+            if app is None:
+                return None
+            status = app.status
+        events = self.list_audit_events(entity="application", entity_id=application_id)
+        return _resolve_last_score_error(status, events)
 
     def save_score_result(
         self,
@@ -1186,6 +1318,55 @@ class SqliteRepository:
             total = int(total_row[0]) if total_row else 0
             return [self._row_to_app(r) for r in rows], total
 
+    def list_applications_enriched(
+        self,
+        *,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[ApplicationListRow], int]:
+        with self._lock:
+            where_sql = "WHERE a.status = ?" if status is not None else ""
+            count_params: tuple[Any, ...] = (status,) if status is not None else ()
+            total_row = self._conn.execute(
+                f"SELECT COUNT(*) FROM applications a {where_sql}",
+                count_params,
+            ).fetchone()
+            query_params: tuple[Any, ...] = (
+                (status, limit, offset) if status is not None else (limit, offset)
+            )
+            rows = self._conn.execute(
+                f"""
+                SELECT a.*,
+                       (SELECT MAX(d.version) FROM documents d WHERE d.application_id = a.application_id) AS latest_document_version,
+                       (SELECT sr.payload_json FROM scores sr WHERE sr.application_id = a.application_id AND sr.is_current = 1 ORDER BY sr.scored_at DESC LIMIT 1) AS latest_score_json
+                FROM applications a
+                {where_sql}
+                ORDER BY a.created_at DESC, a.seq DESC
+                LIMIT ? OFFSET ?
+                """,
+                query_params,
+            ).fetchall()
+            total = int(total_row[0]) if total_row else 0
+            out: list[ApplicationListRow] = []
+            for r in rows:
+                app_rec = self._row_to_app(r)
+                latest_doc_ver = int(r["latest_document_version"]) if r["latest_document_version"] is not None else None
+                raw_score = r["latest_score_json"]
+                score_payload = json.loads(raw_score) if raw_score else None
+                out.append(
+                    ApplicationListRow(
+                        record=app_rec,
+                        latest_document_version=latest_doc_ver,
+                        latest_zone=str(score_payload.get("zone")) if score_payload else None,
+                        latest_recommendation=str(score_payload.get("recommendation")) if score_payload else None,
+                        requires_second_review=bool(score_payload.get("requires_second_review"))
+                        if score_payload
+                        else None,
+                    )
+                )
+            return out, total
+
     def add_document(self, application_id: str, doc: DocumentRecord) -> DocumentRecord:
         with self._lock:
             row = self._conn.execute(
@@ -1259,7 +1440,11 @@ class SqliteRepository:
             return self._row_to_doc(row) if row is not None else None
 
     def claim_for_scoring(
-        self, application_id: str, *, allow_rescore: bool = False
+        self,
+        application_id: str,
+        *,
+        allow_rescore: bool = False,
+        now: datetime | None = None,
     ) -> tuple[ApplicationRecord, str]:
         with self._lock:
             row = self._conn.execute(
@@ -1294,7 +1479,7 @@ class SqliteRepository:
                     "scoring",
                     f"Cannot score application in status {current_status!r}.",
                 )
-            now = utc_now_iso()
+            now_iso = (_as_utc_dt(now) or utc_now_dt()).isoformat()
             placeholders = ",".join("?" for _ in allowed_sources)
             cur = self._conn.execute(
                 f"""
@@ -1302,7 +1487,7 @@ class SqliteRepository:
                 SET status = 'scoring', updated_at = ?
                 WHERE application_id = ? AND status IN ({placeholders})
                 """,
-                (now, application_id, *allowed_sources),
+                (now_iso, application_id, *allowed_sources),
             )
             self._conn.commit()
             if cur.rowcount == 0:
@@ -1316,7 +1501,14 @@ class SqliteRepository:
             ).fetchone()
             return self._row_to_app(updated), current_status
 
-    def release_scoring_claim(self, application_id: str, restore_status: str) -> None:
+    def release_scoring_claim(
+        self,
+        application_id: str,
+        restore_status: str,
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        now_iso = (_as_utc_dt(now) or utc_now_dt()).isoformat()
         with self._lock:
             self._conn.execute(
                 """
@@ -1324,9 +1516,56 @@ class SqliteRepository:
                 SET status = ?, updated_at = ?
                 WHERE application_id = ? AND status = 'scoring'
                 """,
-                (restore_status, utc_now_iso(), application_id),
+                (restore_status, now_iso, application_id),
             )
             self._conn.commit()
+
+    def recover_stale_scoring_claims(
+        self,
+        *,
+        stale_before: datetime,
+        now: datetime | None = None,
+    ) -> list[str]:
+        cutoff = _as_utc_dt(stale_before) or utc_now_dt()
+        now_dt = _as_utc_dt(now) or utc_now_dt()
+        recovered: list[str] = []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT application_id, updated_at FROM applications WHERE status = 'scoring'"
+            ).fetchall()
+            for r in rows:
+                upd = _as_utc_dt(str(r["updated_at"]))
+                if upd is not None and upd <= cutoff:
+                    recovered.append(str(r["application_id"]))
+            for app_id in recovered:
+                self._conn.execute(
+                    """
+                    UPDATE applications
+                    SET status = 'document_uploaded', updated_at = ?
+                    WHERE application_id = ? AND status = 'scoring'
+                    """,
+                    (now_dt.isoformat(), app_id),
+                )
+            if recovered:
+                self._conn.commit()
+        for app_id in recovered:
+            self.append_audit_event(
+                actor="system",
+                action="score_stale_recovered",
+                entity="application",
+                entity_id=app_id,
+                request_id=f"stale-{uuid.uuid4().hex[:8]}",
+                payload={"code": "scoring_stale_timeout", "stale_before": cutoff.isoformat()},
+                ts=now_dt,
+            )
+        return recovered
+
+    def get_last_score_error(self, application_id: str) -> str | None:
+        app = self.get_application(application_id)
+        if app is None:
+            return None
+        events = self.list_audit_events(entity="application", entity_id=application_id)
+        return _resolve_last_score_error(app.status, events)
 
     def save_score_result(
         self,
@@ -2085,6 +2324,68 @@ class PostgresRepository:
 
         return self._run_with_conn_retry(_op)
 
+    def list_applications_enriched(
+        self,
+        *,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[ApplicationListRow], int]:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> tuple[list[ApplicationListRow], int]:
+            where_sql = "WHERE a.status = %s" if status is not None else ""
+            cnt_params: tuple[Any, ...] = (status,) if status is not None else ()
+            cnt = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM {s}.applications a {where_sql}",
+                cnt_params,
+            ).fetchone()
+            query_params: tuple[Any, ...] = (
+                (status, limit, offset) if status is not None else (limit, offset)
+            )
+            rows = conn.execute(
+                f"""
+                SELECT a.*,
+                       (SELECT MAX(d.version) FROM {s}.documents d WHERE d.application_id = a.id) AS latest_document_version,
+                       sr.zone AS latest_zone,
+                       sr.recommendation AS latest_recommendation,
+                       sr.requires_second_review AS requires_second_review
+                FROM {s}.applications a
+                LEFT JOIN LATERAL (
+                    SELECT zone, recommendation, requires_second_review
+                    FROM {s}.score_results
+                    WHERE application_id = a.id AND is_current = TRUE
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                ) sr ON TRUE
+                {where_sql}
+                ORDER BY a.created_at DESC, a.seq DESC
+                LIMIT %s OFFSET %s
+                """,
+                query_params,
+            ).fetchall()
+            total = int(cnt["cnt"]) if cnt else 0
+            out: list[ApplicationListRow] = []
+            for r in rows:
+                out.append(
+                    ApplicationListRow(
+                        record=self._row_to_app(r),
+                        latest_document_version=int(r["latest_document_version"])
+                        if r["latest_document_version"] is not None
+                        else None,
+                        latest_zone=str(r["latest_zone"]) if r["latest_zone"] is not None else None,
+                        latest_recommendation=str(r["latest_recommendation"])
+                        if r["latest_recommendation"] is not None
+                        else None,
+                        requires_second_review=bool(r["requires_second_review"])
+                        if r["requires_second_review"] is not None
+                        else None,
+                    )
+                )
+            return out, total
+
+        return self._run_with_conn_retry(_op)
+
     def add_document(self, application_id: str, doc: DocumentRecord) -> DocumentRecord:
         s = self.schema
 
@@ -2166,9 +2467,14 @@ class PostgresRepository:
         return self._run_with_conn_retry(_op)
 
     def claim_for_scoring(
-        self, application_id: str, *, allow_rescore: bool = False
+        self,
+        application_id: str,
+        *,
+        allow_rescore: bool = False,
+        now: datetime | None = None,
     ) -> tuple[ApplicationRecord, str]:
         s = self.schema
+        now_dt = _as_utc_dt(now) or utc_now_dt()
 
         def _op(conn: psycopg.Connection[Any]) -> tuple[ApplicationRecord, str]:
             with conn.transaction():
@@ -2215,15 +2521,22 @@ class PostgresRepository:
                     WHERE id = %s
                     RETURNING *
                     """,
-                    (utc_now_dt(), application_id),
+                    (now_dt, application_id),
                 ).fetchone()
             assert updated is not None
             return self._row_to_app(updated), current_status
 
         return self._run_with_conn_retry(_op)
 
-    def release_scoring_claim(self, application_id: str, restore_status: str) -> None:
+    def release_scoring_claim(
+        self,
+        application_id: str,
+        restore_status: str,
+        *,
+        now: datetime | None = None,
+    ) -> None:
         s = self.schema
+        now_dt = _as_utc_dt(now) or utc_now_dt()
 
         def _op(conn: psycopg.Connection[Any]) -> None:
             with conn.transaction():
@@ -2233,10 +2546,87 @@ class PostgresRepository:
                     SET status = %s, updated_at = %s
                     WHERE id = %s AND status = 'scoring'
                     """,
-                    (restore_status, utc_now_dt(), application_id),
+                    (restore_status, now_dt, application_id),
                 )
 
         self._run_with_conn_retry(_op)
+
+    def recover_stale_scoring_claims(
+        self,
+        *,
+        stale_before: datetime,
+        now: datetime | None = None,
+    ) -> list[str]:
+        s = self.schema
+        cutoff = _as_utc_dt(stale_before) or utc_now_dt()
+        now_dt = _as_utc_dt(now) or utc_now_dt()
+
+        def _op(conn: psycopg.Connection[Any]) -> list[str]:
+            with conn.transaction():
+                rows = conn.execute(
+                    f"""
+                    SELECT id FROM {s}.applications
+                    WHERE status = 'scoring' AND updated_at <= %s
+                    FOR UPDATE SKIP LOCKED
+                    """,
+                    (cutoff,),
+                ).fetchall()
+                ids = [str(r["id"]) for r in rows]
+                if ids:
+                    conn.execute(
+                        f"""
+                        UPDATE {s}.applications
+                        SET status = 'document_uploaded', updated_at = %s
+                        WHERE id = ANY(%s) AND status = 'scoring'
+                        """,
+                        (now_dt, ids),
+                    )
+                return ids
+
+        recovered = self._run_with_conn_retry(_op)
+        for app_id in recovered:
+            self.append_audit_event(
+                actor="system",
+                action="score_stale_recovered",
+                entity="application",
+                entity_id=app_id,
+                request_id=f"stale-{uuid.uuid4().hex[:8]}",
+                payload={"code": "scoring_stale_timeout", "stale_before": cutoff.isoformat()},
+                ts=now_dt,
+            )
+        return recovered
+
+    def get_last_score_error(self, application_id: str) -> str | None:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> str | None:
+            app_row = conn.execute(
+                f"SELECT status FROM {s}.applications WHERE id = %s",
+                (application_id,),
+            ).fetchone()
+            if app_row is None or str(app_row["status"]) != "document_uploaded":
+                return None
+            ev_row = conn.execute(
+                f"""
+                SELECT action, payload FROM {s}.audit_log
+                WHERE entity = 'application' AND entity_id = %s
+                  AND action IN ('score_failed', 'score_stale_recovered', 'score_run', 'document_uploaded')
+                ORDER BY seq DESC
+                LIMIT 1
+                """,
+                (application_id,),
+            ).fetchone()
+            if ev_row is None:
+                return None
+            action = str(ev_row["action"])
+            if action in ("score_failed", "score_stale_recovered"):
+                payload = ev_row["payload"]
+                if isinstance(payload, str):
+                    payload = json.loads(payload)
+                return str((payload or {}).get("code") or "scoring_failed")
+            return None
+
+        return self._run_with_conn_retry(_op)
 
     def save_score_result(
         self,

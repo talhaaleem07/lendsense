@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import math
@@ -16,6 +16,7 @@ import uuid
 
 from fastapi import Depends, FastAPI, File, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from langgraph.types import Command
 from pypdf import PdfReader
 
@@ -46,6 +47,7 @@ from api.errors import (
     ScoringTimeoutError,
     ServiceUnavailableError,
     UnsupportedMediaTypeError,
+    ValidationAPIError,
     configure_api_logging,
     get_current_request_id,
     register_exception_handlers,
@@ -82,8 +84,12 @@ from api.schemas import (
     LoginResponse,
     LogoutResponse,
     OfficerProfile,
+    PolicyRuleItem,
+    PolicyRulesListResponse,
+    PolicyThresholdsDisplay,
     ReviewPacket,
     RiskFactor,
+    ScoreAcceptedResponse,
     ScoreResult,
     SupportingRule,
     sanitize_string,
@@ -110,6 +116,7 @@ _ALLOWED_PDF_CONTENT_TYPES = frozenset(
     }
 )
 _SAFE_FILENAME_CHARS_RE = re.compile(r"[^A-Za-z0-9._ -]+")
+_RULE_ID_RE = re.compile(r"^R-\d{1,2}\.\d{1,2}$")
 
 OPENAPI_DESCRIPTION = (
     "LendSense Underwriting Prototype API (Day 20 — Postgres, JWT Auth, Rate Limiting, Tamper-Evident Audit).\n\n"
@@ -258,7 +265,14 @@ def _decision_to_schema(dec: DecisionRecord | None) -> DecisionResult | None:
     )
 
 
-def _app_to_summary(app: ApplicationRecord) -> ApplicationSummary:
+def _app_to_summary(
+    app: ApplicationRecord,
+    *,
+    latest_document_version: int | None = None,
+    latest_zone: str | None = None,
+    latest_recommendation: str | None = None,
+    requires_second_review: bool | None = None,
+) -> ApplicationSummary:
     return ApplicationSummary(
         application_id=app.application_id,
         status=app.status,  # type: ignore[arg-type]
@@ -273,6 +287,10 @@ def _app_to_summary(app: ApplicationRecord) -> ApplicationSummary:
         created_by=app.created_by,
         created_at=app.created_at,
         updated_at=app.updated_at,
+        latest_document_version=latest_document_version,
+        latest_zone=latest_zone,
+        latest_recommendation=latest_recommendation,
+        requires_second_review=requires_second_review,
     )
 
 
@@ -441,6 +459,96 @@ def _get_pending_interrupt(services: AppServices, thread_id: str) -> tuple[str |
     return stage, payload
 
 
+def recover_stale_claims(services: AppServices) -> list[str]:
+    """Reset applications stuck in 'scoring' past SCORE_STALE_MINUTES back to document_uploaded."""
+    now_dt = services.now_dt()
+    cutoff = now_dt - timedelta(minutes=services.settings.score_stale_minutes)
+    return services.repo.recover_stale_scoring_claims(stale_before=cutoff, now=now_dt)
+
+
+def _persist_score_success(
+    svc: AppServices,
+    repo: Repository,
+    *,
+    app: ApplicationRecord,
+    doc: DocumentRecord,
+    graph_result: dict[str, Any],
+    actor: str,
+    request_id: str,
+) -> dict[str, Any]:
+    payload_dict = _build_score_result_dict(
+        app=app,
+        doc=doc,
+        graph_result=graph_result,
+        services=svc,
+    )
+    thresholds_meta = (
+        svc.runtime.get_thresholds()
+        if svc.artifacts_verified and Path(svc.settings.thresholds_path).exists()
+        else {}
+    )
+    score_rec = ScoreRecord(
+        score_id=f"SCR-{uuid.uuid4().hex[:12].upper()}",
+        application_id=app.application_id,
+        document_id=doc.document_id,
+        document_version=doc.version,
+        document_sha256=doc.sha256,
+        graph_thread_id=app.application_id,
+        is_current=True,
+        payload=payload_dict,
+        model_hash=svc.model_hash,
+        policy_version=svc.policy_version,
+        thresholds={
+            "t_low": thresholds_meta.get("t_low"),
+            "t_high": thresholds_meta.get("t_high"),
+        },
+        scored_at=payload_dict["scored_at"],
+    )
+    repo.save_score_result(app.application_id, score_rec, new_status="pending_review")
+    repo.append_audit_event(
+        actor=actor,
+        action="score_run",
+        entity="application",
+        entity_id=app.application_id,
+        request_id=request_id,
+        payload={
+            "score_id": score_rec.score_id,
+            "document_version": doc.version,
+            "model_sha256": svc.model_hash,
+            "policy_version": svc.policy_version,
+            "calibrated_probability": payload_dict.get("calibrated_probability"),
+            "zone": payload_dict.get("zone"),
+            "flags": [f["flag"] for f in (payload_dict.get("flags") or [])],
+            "recommendation": payload_dict.get("recommendation"),
+            "requires_second_review": payload_dict.get("requires_second_review"),
+        },
+        ts=svc.now_dt(),
+    )
+    return payload_dict
+
+
+def _record_scoring_failure(
+    repo: Repository,
+    svc: AppServices,
+    *,
+    application_id: str,
+    restore_status: str,
+    actor: str,
+    request_id: str,
+    error_code: str,
+) -> None:
+    repo.release_scoring_claim(application_id, restore_status, now=svc.now_dt())
+    repo.append_audit_event(
+        actor=actor,
+        action="score_failed",
+        entity="application",
+        entity_id=application_id,
+        request_id=request_id,
+        payload={"code": error_code},
+        ts=svc.now_dt(),
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     services: ServiceOverrides | None = None,
@@ -453,9 +561,28 @@ def create_app(
     async def lifespan(app_instance: FastAPI):
         app_services = build_app_services(cfg, overrides=services)
         app_instance.state.services = app_services
+
+        async def _stale_reaper_loop() -> None:
+            interval = min(60.0, max(1.0, cfg.score_stale_minutes * 30.0))
+            while True:
+                await asyncio.sleep(interval)
+                with suppress(Exception):
+                    recover_stale_claims(app_services)
+
+        reaper_task = asyncio.create_task(_stale_reaper_loop())
         try:
             yield
         finally:
+            reaper_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await reaper_task
+            pending_bg = list(app_services.background_tasks)
+            for t in pending_bg:
+                if not t.done():
+                    t.cancel()
+            for t in pending_bg:
+                with suppress(asyncio.CancelledError, Exception):
+                    await t
             app_services.close()
 
     docs_url = "/docs" if cfg.docs_enabled else None
@@ -791,9 +918,18 @@ def create_app(
         _current: AuthenticatedOfficer = Depends(require_underwriter),
         repo: Repository = Depends(get_repository),
     ) -> ApplicationListResponse:
-        items, total = repo.list_applications(status=status, limit=limit, offset=offset)
+        rows, total = repo.list_applications_enriched(status=status, limit=limit, offset=offset)
         return ApplicationListResponse(
-            items=[_app_to_summary(item) for item in items],
+            items=[
+                _app_to_summary(
+                    row.record,
+                    latest_document_version=row.latest_document_version,
+                    latest_zone=row.latest_zone,
+                    latest_recommendation=row.latest_recommendation,
+                    requires_second_review=row.requires_second_review,
+                )
+                for row in rows
+            ],
             total=total,
             limit=limit,
             offset=offset,
@@ -815,12 +951,22 @@ def create_app(
         doc = repo.get_latest_document(application_id)
         score_rec = repo.get_score_result(application_id)
         dec_rec = repo.get_latest_decision(application_id)
+        last_score_error = repo.get_last_score_error(application_id)
+        latest_score_obj = ScoreResult(**score_rec.payload) if score_rec else None
+        summary = _app_to_summary(
+            app_rec,
+            latest_document_version=doc.version if doc else None,
+            latest_zone=latest_score_obj.zone if latest_score_obj else None,
+            latest_recommendation=latest_score_obj.recommendation if latest_score_obj else None,
+            requires_second_review=latest_score_obj.requires_second_review if latest_score_obj else None,
+        )
         return ApplicationDetail(
-            **_app_to_summary(app_rec).model_dump(),
+            **summary.model_dump(),
             model_inputs=dict(app_rec.model_inputs),
             latest_document=_doc_to_schema(doc),
-            latest_score=ScoreResult(**score_rec.payload) if score_rec else None,
+            latest_score=latest_score_obj,
             latest_decision=_decision_to_schema(dec_rec),
+            last_score_error=last_score_error,
         )
 
     @app_instance.post(
@@ -899,29 +1045,35 @@ def create_app(
 
     @app_instance.post(
         "/applications/{application_id}/score",
-        response_model=ScoreResult,
+        response_model=ScoreResult | ScoreAcceptedResponse,
+        responses={
+            200: {"model": ScoreResult},
+            202: {"model": ScoreAcceptedResponse},
+        },
         tags=["Scoring"],
     )
     async def score_application(
         application_id: str,
         response: Response,
         force: bool = Query(default=False),
+        wait: bool = Query(default=True),
         current: AuthenticatedOfficer = Depends(require_underwriter),
         svc: AppServices = Depends(get_services),
         repo: Repository = Depends(get_repository),
-    ) -> ScoreResult:
+    ) -> ScoreResult | JSONResponse:
         rl = svc.rate_limiter.check_and_hit(
             f"score:{current.officer_id}",
             limit=svc.settings.rate_limit_score_per_min,
             window_seconds=60.0,
         )
+        req_id = get_current_request_id()
         if not rl.allowed:
             repo.append_audit_event(
                 actor=current.officer_id,
                 action="rate_limit_hit",
                 entity="rate_limit",
                 entity_id=current.officer_id,
-                request_id=get_current_request_id(),
+                request_id=req_id,
                 payload={"bucket": "score", "application_id": application_id, "limit": rl.limit},
                 ts=svc.now_dt(),
             )
@@ -963,91 +1115,148 @@ def create_app(
                 return ScoreResult(**existing_score.payload)
 
         claimed_app, prev_status = repo.claim_for_scoring(
-            application_id, allow_rescore=force
+            application_id, allow_rescore=force, now=svc.now_dt()
         )
         cancel_event = threading.Event()
         thread_id = application_id
 
-        try:
-            async def _run_under_limits() -> dict[str, Any]:
-                async with svc.scoring_semaphore:
-                    return await asyncio.to_thread(
-                        _invoke_graph_score,
+        async def _run_under_limits() -> dict[str, Any]:
+            async with svc.scoring_semaphore:
+                return await asyncio.to_thread(
+                    _invoke_graph_score,
+                    svc,
+                    app=claimed_app,
+                    doc=latest_doc,
+                    thread_id=thread_id,
+                    cancel_event=cancel_event,
+                )
+
+        if not wait:
+            async def _background_score_job() -> None:
+                try:
+                    graph_result = await asyncio.wait_for(
+                        _run_under_limits(),
+                        timeout=svc.settings.score_timeout_seconds,
+                    )
+                    _persist_score_success(
                         svc,
+                        repo,
                         app=claimed_app,
                         doc=latest_doc,
-                        thread_id=thread_id,
-                        cancel_event=cancel_event,
+                        graph_result=graph_result,
+                        actor=current.officer_id,
+                        request_id=req_id,
                     )
+                except asyncio.TimeoutError:
+                    cancel_event.set()
+                    with suppress(Exception):
+                        _record_scoring_failure(
+                            repo,
+                            svc,
+                            application_id=application_id,
+                            restore_status="document_uploaded",
+                            actor=current.officer_id,
+                            request_id=req_id,
+                            error_code="scoring_timeout",
+                        )
+                except GeminiAuthError:
+                    cancel_event.set()
+                    with suppress(Exception):
+                        _record_scoring_failure(
+                            repo,
+                            svc,
+                            application_id=application_id,
+                            restore_status="document_uploaded",
+                            actor=current.officer_id,
+                            request_id=req_id,
+                            error_code="llm_auth_error",
+                        )
+                except asyncio.CancelledError:
+                    cancel_event.set()
+                    with suppress(Exception):
+                        _record_scoring_failure(
+                            repo,
+                            svc,
+                            application_id=application_id,
+                            restore_status="document_uploaded",
+                            actor=current.officer_id,
+                            request_id=req_id,
+                            error_code="scoring_cancelled",
+                        )
+                    raise
+                except Exception:
+                    cancel_event.set()
+                    with suppress(Exception):
+                        _record_scoring_failure(
+                            repo,
+                            svc,
+                            application_id=application_id,
+                            restore_status="document_uploaded",
+                            actor=current.officer_id,
+                            request_id=req_id,
+                            error_code="scoring_failed",
+                        )
 
+            bg_task = asyncio.create_task(_background_score_job())
+            svc.background_tasks.add(bg_task)
+            bg_task.add_done_callback(svc.background_tasks.discard)
+            accepted = ScoreAcceptedResponse(application_id=application_id, status="scoring")
+            return JSONResponse(status_code=202, content=accepted.model_dump())
+
+        try:
             graph_result = await asyncio.wait_for(
                 _run_under_limits(),
                 timeout=svc.settings.score_timeout_seconds,
             )
         except asyncio.TimeoutError:
             cancel_event.set()
-            repo.release_scoring_claim(application_id, prev_status)
+            _record_scoring_failure(
+                repo,
+                svc,
+                application_id=application_id,
+                restore_status=prev_status,
+                actor=current.officer_id,
+                request_id=req_id,
+                error_code="scoring_timeout",
+            )
             raise ScoringTimeoutError(
                 f"Scoring timed out after {svc.settings.score_timeout_seconds} seconds."
             ) from None
         except GeminiAuthError:
             cancel_event.set()
-            repo.release_scoring_claim(application_id, prev_status)
+            _record_scoring_failure(
+                repo,
+                svc,
+                application_id=application_id,
+                restore_status=prev_status,
+                actor=current.officer_id,
+                request_id=req_id,
+                error_code="llm_auth_error",
+            )
             raise ServiceUnavailableError(
                 "External LLM authentication failed; contact the system administrator."
             ) from None
         except Exception:
             cancel_event.set()
-            repo.release_scoring_claim(application_id, prev_status)
+            _record_scoring_failure(
+                repo,
+                svc,
+                application_id=application_id,
+                restore_status=prev_status,
+                actor=current.officer_id,
+                request_id=req_id,
+                error_code="scoring_failed",
+            )
             raise
 
-        payload_dict = _build_score_result_dict(
+        payload_dict = _persist_score_success(
+            svc,
+            repo,
             app=claimed_app,
             doc=latest_doc,
             graph_result=graph_result,
-            services=svc,
-        )
-        thresholds_meta = (
-            svc.runtime.get_thresholds()
-            if svc.artifacts_verified and Path(svc.settings.thresholds_path).exists()
-            else {}
-        )
-        score_rec = ScoreRecord(
-            score_id=f"SCR-{uuid.uuid4().hex[:12].upper()}",
-            application_id=application_id,
-            document_id=latest_doc.document_id,
-            document_version=latest_doc.version,
-            document_sha256=latest_doc.sha256,
-            graph_thread_id=thread_id,
-            is_current=True,
-            payload=payload_dict,
-            model_hash=svc.model_hash,
-            policy_version=svc.policy_version,
-            thresholds={
-                "t_low": thresholds_meta.get("t_low"),
-                "t_high": thresholds_meta.get("t_high"),
-            },
-            scored_at=payload_dict["scored_at"],
-        )
-        repo.save_score_result(application_id, score_rec, new_status="pending_review")
-        repo.append_audit_event(
             actor=current.officer_id,
-            action="score_run",
-            entity="application",
-            entity_id=application_id,
-            request_id=get_current_request_id(),
-            payload={
-                "score_id": score_rec.score_id,
-                "document_version": latest_doc.version,
-                "model_sha256": svc.model_hash,
-                "policy_version": svc.policy_version,
-                "calibrated_probability": payload_dict.get("calibrated_probability"),
-                "zone": payload_dict.get("zone"),
-                "flags": [f["flag"] for f in (payload_dict.get("flags") or [])],
-                "recommendation": payload_dict.get("recommendation"),
-                "requires_second_review": payload_dict.get("requires_second_review"),
-            },
-            ts=svc.now_dt(),
+            request_id=req_id,
         )
         response.headers["X-Cache"] = "miss"
         return ScoreResult(**payload_dict)
@@ -1390,6 +1599,47 @@ def create_app(
             broken_seq=broken_seq,
             message=message,
         )
+
+    # ------------------------------------------------------------------
+    # Policy rules (read-only, cached from startup, zero DB access for rules)
+    # ------------------------------------------------------------------
+    @app_instance.get(
+        "/policy/rules",
+        response_model=PolicyRulesListResponse,
+        tags=["Policy"],
+    )
+    async def list_policy_rules(
+        _current: AuthenticatedOfficer = Depends(get_current_officer),
+        svc: AppServices = Depends(get_services),
+    ) -> PolicyRulesListResponse:
+        return PolicyRulesListResponse(
+            policy_version=svc.policy_version,
+            thresholds=PolicyThresholdsDisplay(
+                t_low_percent=svc.t_low_percent,
+                t_high_percent=svc.t_high_percent,
+            ),
+            total=len(svc.policy_rules_list),
+            rules=[PolicyRuleItem(**r) for r in svc.policy_rules_list],
+        )
+
+    @app_instance.get(
+        "/policy/rules/{rule_id}",
+        response_model=PolicyRuleItem,
+        tags=["Policy"],
+    )
+    async def get_policy_rule(
+        rule_id: str,
+        _current: AuthenticatedOfficer = Depends(get_current_officer),
+        svc: AppServices = Depends(get_services),
+    ) -> PolicyRuleItem:
+        if not _RULE_ID_RE.fullmatch(rule_id):
+            raise ValidationAPIError(
+                "Invalid policy rule identifier; expected format R-<section>.<rule>."
+            )
+        rule = svc.policy_rules_by_id.get(rule_id)
+        if rule is None:
+            raise NotFoundError(f"Policy rule {rule_id!r} not found.")
+        return PolicyRuleItem(**rule)
 
     return app_instance
 

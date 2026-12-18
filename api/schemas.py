@@ -363,6 +363,13 @@ class DecisionResult(StrictSchema):
     decided_at: str
 
 
+class ScoreAcceptedResponse(StrictSchema):
+    """Asynchronous scoring acceptance response returned by POST /score?wait=false."""
+
+    application_id: str
+    status: Literal["scoring"] = "scoring"
+
+
 class ApplicationSummary(StrictSchema):
     """Summary view of an application for list responses."""
 
@@ -379,15 +386,47 @@ class ApplicationSummary(StrictSchema):
     created_by: str
     created_at: str
     updated_at: str
+    latest_document_version: int | None = None
+    latest_zone: str | None = None
+    latest_recommendation: str | None = None
+    requires_second_review: bool | None = None
 
 
 class ApplicationDetail(ApplicationSummary):
-    """Full application view including latest document, active score, and latest decision."""
+    """Full application view including latest document, active score, latest decision, and last score error."""
 
     model_inputs: dict[str, int | float]
     latest_document: DocumentMetadata | None = None
     latest_score: ScoreResult | None = None
     latest_decision: DecisionResult | None = None
+    last_score_error: str | None = None
+
+
+class PolicyRuleItem(StrictSchema):
+    """Single parsed lending policy rule."""
+
+    rule_id: str
+    section_number: int
+    section_title: str
+    title: str
+    body: str
+    tags: list[str]
+
+
+class PolicyThresholdsDisplay(StrictSchema):
+    """Model risk band boundary cutoffs expressed in percent for UI display."""
+
+    t_low_percent: float
+    t_high_percent: float
+
+
+class PolicyRulesListResponse(StrictSchema):
+    """Cached policy ruleset and thresholds returned by GET /policy/rules."""
+
+    policy_version: str
+    thresholds: PolicyThresholdsDisplay
+    total: int
+    rules: list[PolicyRuleItem]
 
 
 class ApplicationListResponse(StrictSchema):

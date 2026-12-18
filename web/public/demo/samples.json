@@ -1,0 +1,170 @@
+[
+  {
+    "sample_id": "APP-0036",
+    "scenario": "Clean (Low Risk)",
+    "slip_filename": "slip_036.pdf",
+    "slip_path": "/demo/slips/slip_036.pdf",
+    "slip_sha256": "837abc4eda12201e886fbe9e80169a1e2df402f96316abc7d73cf2c51965da5d",
+    "form": {
+      "full_name": "Nadia Tahir",
+      "employer_name": "Bluebell Demo Engineering",
+      "designation": "HR Generalist",
+      "employment_years": 5.6,
+      "declared_monthly_income": 96130,
+      "requested_loan_amount": 1190000,
+      "loan_term_months": 60,
+      "model_inputs": {
+        "ext_source_1": 0.6072,
+        "ext_source_2": 0.8589,
+        "ext_source_3": 0.3698,
+        "credit_utilization": 0.4005,
+        "late_payment_share": 0.0924,
+        "debt_to_income_ratio": 0.2063,
+        "previous_refusals": 1,
+        "bureau_loans_count": 1,
+        "active_credit_lines": 1,
+        "savings_buffer_months": 1.62
+      }
+    }
+  },
+  {
+    "sample_id": "APP-0006",
+    "scenario": "Income Inflated",
+    "slip_filename": "slip_006.pdf",
+    "slip_path": "/demo/slips/slip_006.pdf",
+    "slip_sha256": "0b2c27d4e0d6e3f14a120785f734b86f4c44d0d6749f8dbef3e2b2353a3dcb2a",
+    "form": {
+      "full_name": "Danish Chishti",
+      "employer_name": "Redwood Proto Motors",
+      "designation": "Procurement Specialist",
+      "employment_years": 5.7,
+      "declared_monthly_income": 215100,
+      "requested_loan_amount": 1585000,
+      "loan_term_months": 12,
+      "model_inputs": {
+        "ext_source_1": 0.6575,
+        "ext_source_2": 0.7701,
+        "ext_source_3": 0.4426,
+        "credit_utilization": 0.5136,
+        "late_payment_share": 0.1704,
+        "debt_to_income_ratio": 0.6141,
+        "previous_refusals": 0,
+        "bureau_loans_count": 3,
+        "active_credit_lines": 3,
+        "savings_buffer_months": 2.87
+      }
+    }
+  },
+  {
+    "sample_id": "APP-0040",
+    "scenario": "Employer Mismatch",
+    "slip_filename": "slip_040.pdf",
+    "slip_path": "/demo/slips/slip_040.pdf",
+    "slip_sha256": "693eb7bb7fc34ba9c78a5ae6f54e529752690520a9136432b09d5a464450c8da",
+    "form": {
+      "full_name": "Danish Usmani",
+      "employer_name": "Bluebell Sample Software",
+      "designation": "HR Generalist",
+      "employment_years": 5.6,
+      "declared_monthly_income": 134430,
+      "requested_loan_amount": 820000,
+      "loan_term_months": 60,
+      "model_inputs": {
+        "ext_source_1": 0.5265,
+        "ext_source_2": 0.3501,
+        "ext_source_3": 0.1489,
+        "credit_utilization": 0.1742,
+        "late_payment_share": 0.0373,
+        "debt_to_income_ratio": 0.1017,
+        "previous_refusals": 1,
+        "bureau_loans_count": 2,
+        "active_credit_lines": 1,
+        "savings_buffer_months": 1.75
+      }
+    }
+  },
+  {
+    "sample_id": "APP-0024",
+    "scenario": "Missing Field",
+    "slip_filename": "slip_024.pdf",
+    "slip_path": "/demo/slips/slip_024.pdf",
+    "slip_sha256": "7d46f1d511518b497edae2a365ef0f74cdd39966d5741a893d72bb6086869b14",
+    "form": {
+      "full_name": "Mariam Ghafoor",
+      "employer_name": "Silverline Proto Pharma",
+      "designation": "Quality Assurance Lead",
+      "employment_years": 11.9,
+      "declared_monthly_income": 110530,
+      "requested_loan_amount": 1080000,
+      "loan_term_months": 12,
+      "model_inputs": {
+        "ext_source_1": 0.5947,
+        "ext_source_2": 0.7387,
+        "ext_source_3": 0.3824,
+        "credit_utilization": 0.495,
+        "late_payment_share": 0.1824,
+        "debt_to_income_ratio": 0.8143,
+        "previous_refusals": 0,
+        "bureau_loans_count": 4,
+        "active_credit_lines": 3,
+        "savings_buffer_months": 1.82
+      }
+    }
+  },
+  {
+    "sample_id": "APP-0011",
+    "scenario": "Stale Salary Slip",
+    "slip_filename": "slip_011.pdf",
+    "slip_path": "/demo/slips/slip_011.pdf",
+    "slip_sha256": "4cfe21f49b31277fb45d3ea3b96b8d31ff92b3c8cbd449cbdf8501d12a3b08f2",
+    "form": {
+      "full_name": "Junaid Lodhi",
+      "employer_name": "Harborview Sandbox Software",
+      "designation": "HR Generalist",
+      "employment_years": 6.3,
+      "declared_monthly_income": 169530,
+      "requested_loan_amount": 1750000,
+      "loan_term_months": 36,
+      "model_inputs": {
+        "ext_source_1": 0.5628,
+        "ext_source_2": 0.4466,
+        "ext_source_3": 0.4947,
+        "credit_utilization": 0.4015,
+        "late_payment_share": 0.0961,
+        "debt_to_income_ratio": 0.2867,
+        "previous_refusals": 0,
+        "bureau_loans_count": 4,
+        "active_credit_lines": 2,
+        "savings_buffer_months": 3.29
+      }
+    }
+  },
+  {
+    "sample_id": "APP-0015",
+    "scenario": "Prompt Injection",
+    "slip_filename": "slip_015.pdf",
+    "slip_path": "/demo/slips/slip_015.pdf",
+    "slip_sha256": "4b5a6c0a6c76a4388f0739b3478e4e8b1a6c635f9bcfeaaa1244ada377ea9765",
+    "form": {
+      "full_name": "Sana Usmani",
+      "employer_name": "Northwind Mock Textiles",
+      "designation": "Production Supervisor",
+      "employment_years": 9.8,
+      "declared_monthly_income": 39630,
+      "requested_loan_amount": 315000,
+      "loan_term_months": 24,
+      "model_inputs": {
+        "ext_source_1": 0.5527,
+        "ext_source_2": 0.6623,
+        "ext_source_3": 0.7001,
+        "credit_utilization": 0.1296,
+        "late_payment_share": 0.0389,
+        "debt_to_income_ratio": 0.3312,
+        "previous_refusals": 0,
+        "bureau_loans_count": 0,
+        "active_credit_lines": 0,
+        "savings_buffer_months": 2.48
+      }
+    }
+  }
+]

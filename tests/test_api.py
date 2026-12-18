@@ -10,7 +10,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from datetime import datetime, timezone
 from typing import Any
 import uuid
 
@@ -26,7 +28,7 @@ from api.db import PooledPolicyStore
 from api.deps import ServiceOverrides
 from api.errors import API_LOGGER_NAME, InvalidStateError, JsonLogFormatter
 from api.export_openapi import export_openapi_schema
-from api.main import DEMO_MARKER, create_app
+from api.main import DEMO_MARKER, create_app, recover_stale_claims
 from api.repository import (
     ApplicationRecord,
     InMemoryRepository,
@@ -995,10 +997,16 @@ def test_openapi_export_contains_all_paths_and_warnings(tmp_path: Path) -> None:
         "/applications/{application_id}/decision",
         "/applications/{application_id}/audit",
         "/admin/audit/verify",
+        "/policy/rules",
+        "/policy/rules/{rule_id}",
     ):
         assert p in spec["paths"]
     assert "HTTPBearer" in spec["components"]["securitySchemes"]
     assert "officer_id" not in spec["components"]["schemas"]["DecisionRequest"]["properties"]
+    assert "last_score_error" in spec["components"]["schemas"]["ApplicationDetail"]["properties"]
+    score_post = spec["paths"]["/applications/{application_id}/score"]["post"]
+    assert "202" in score_post["responses"]
+    assert "ScoreAcceptedResponse" in spec["components"]["schemas"]
 
 
 def test_sqlite_repository_roundtrip(tmp_path: Path) -> None:
@@ -1289,3 +1297,258 @@ def test_a3_single_worker_and_postgres_multiworker_config(monkeypatch: pytest.Mo
     )
     assert cfg.checkpoint_backend == "postgres"
     assert cfg.web_concurrency == 2
+
+
+# ---------------------------------------------------------------------------
+# Day 21 (A1-A3): async scoring, stale-claim recovery, list fields, policy rules
+# ---------------------------------------------------------------------------
+def test_day21_async_score_success_idempotency_and_list_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = threading.Event()
+
+    def _blocking_scorer(_inputs: dict[str, Any]) -> dict[str, Any]:
+        gate.wait(timeout=5.0)
+        return {
+            "raw_probability": 0.091,
+            "calibrated_probability": 0.098,
+            "zone": "low",
+            "model_version": "fake_xgb",
+            "calibrator_version": "fake_iso",
+            "top_factors": [],
+            "top_factors_note": "assoc only",
+        }
+
+    monkeypatch.setattr(extract, "ALLOWED_SLIP_DIRS", extract.ALLOWED_SLIP_DIRS)
+    settings = _make_test_settings(tmp_path)
+    store, embedder = _make_fake_store_and_embedder()
+    repo = InMemoryRepository()
+    hdrs = _seed_test_officers(repo)
+    h1 = hdrs["OFF-01"]
+    app = create_app(
+        settings=settings,
+        services=ServiceOverrides(
+            repository=repo,
+            llm_client=FakeLLMClient(responses=[_clean_extraction_json(), "Demo async memo."]),
+            embedder=embedder,
+            policy_store=store,
+            fake_scorer=_blocking_scorer,
+            checkpointer=MemorySaver(),
+            enable_rag_answer=False,
+            use_db_pool=False,
+        ),
+    )
+    with TestClient(app) as client:
+        aid = client.post("/applications", json=_valid_app_payload(), headers=h1).json()["application_id"]
+
+        # List item prior to doc upload has null summary fields (A2)
+        list0 = client.get("/applications", headers=h1).json()["items"]
+        assert list0[0]["application_id"] == aid
+        assert list0[0]["latest_document_version"] is None
+        assert list0[0]["latest_zone"] is None
+        assert list0[0]["latest_recommendation"] is None
+        assert list0[0]["requires_second_review"] is None
+
+        client.post(
+            f"/applications/{aid}/documents",
+            files={"file": ("slip.pdf", _make_pdf_bytes(), "application/pdf")},
+            headers=h1,
+        )
+        r_async = client.post(f"/applications/{aid}/score?wait=false", headers=h1)
+        assert r_async.status_code == 202
+        assert r_async.json() == {"application_id": aid, "status": "scoring"}
+
+        # Duplicate call while scoring returns 409 conflict
+        assert client.post(f"/applications/{aid}/score?wait=false", headers=h1).status_code == 409
+
+        gate.set()
+        detail = None
+        for _ in range(100):
+            r_det = client.get(f"/applications/{aid}", headers=h1)
+            assert r_det.status_code == 200
+            detail = r_det.json()
+            if detail["status"] == "pending_review":
+                break
+            time.sleep(0.02)
+        assert detail is not None and detail["status"] == "pending_review"
+        assert detail["last_score_error"] is None
+        assert detail["latest_score"]["calibrated_probability"] == 0.098
+        assert detail["latest_document_version"] == 1
+        assert detail["latest_zone"] == "low"
+
+        # Enriched list reflects latest_document_version, latest_zone, recommendation, requires_second_review
+        list1 = client.get("/applications", headers=h1).json()["items"]
+        row1 = next(item for item in list1 if item["application_id"] == aid)
+        assert row1["latest_document_version"] == 1
+        assert row1["latest_zone"] == "low"
+        assert row1["latest_recommendation"] == detail["latest_score"]["recommendation"]
+        assert row1["requires_second_review"] is False
+        assert row1["updated_at"] == detail["updated_at"]
+
+        # Idempotent cache hit returns 200 even when wait=false
+        r_hit = client.post(f"/applications/{aid}/score?wait=false", headers=h1)
+        assert r_hit.status_code == 200
+        assert r_hit.headers.get("x-cache") == "hit"
+        assert r_hit.json()["calibrated_probability"] == 0.098
+
+
+def test_day21_async_score_failure_sets_last_score_error_and_reverts_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(extract, "ALLOWED_SLIP_DIRS", extract.ALLOWED_SLIP_DIRS)
+
+    def _boom(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("sensitive/internal/path/boom DATABASE_URL=postgres://x:y@h/db")
+
+    monkeypatch.setattr("api.main._invoke_graph_score", _boom)
+    settings = _make_test_settings(tmp_path)
+    store, embedder = _make_fake_store_and_embedder()
+    repo = InMemoryRepository()
+    hdrs = _seed_test_officers(repo)
+    h1 = hdrs["OFF-01"]
+    app = create_app(
+        settings=settings,
+        services=ServiceOverrides(
+            repository=repo,
+            llm_client=FakeLLMClient(responses=[_clean_extraction_json()]),
+            embedder=embedder,
+            policy_store=store,
+            fake_scorer=_make_fake_scorer(),
+            checkpointer=MemorySaver(),
+            enable_rag_answer=False,
+            use_db_pool=False,
+        ),
+    )
+    with TestClient(app) as client:
+        aid = client.post("/applications", json=_valid_app_payload(), headers=h1).json()["application_id"]
+        client.post(
+            f"/applications/{aid}/documents",
+            files={"file": ("slip.pdf", _make_pdf_bytes(), "application/pdf")},
+            headers=h1,
+        )
+        r_async = client.post(f"/applications/{aid}/score?wait=false", headers=h1)
+        assert r_async.status_code == 202
+
+        detail = None
+        for _ in range(100):
+            r_det = client.get(f"/applications/{aid}", headers=h1)
+            detail = r_det.json()
+            if detail["status"] == "document_uploaded":
+                break
+            time.sleep(0.02)
+        assert detail is not None
+        assert detail["status"] == "document_uploaded"
+        assert detail["last_score_error"] == "scoring_failed"
+        assert "sensitive/internal" not in str(detail)
+
+        events = repo.list_audit_events(entity="application", entity_id=aid)
+        fail_ev = [e for e in events if e.action == "score_failed"]
+        assert len(fail_ev) == 1
+        assert fail_ev[0].payload == {"code": "scoring_failed"}
+
+        # Uploading a new slip clears last_score_error
+        client.post(
+            f"/applications/{aid}/documents",
+            files={"file": ("slip_v2.pdf", _make_pdf_bytes(), "application/pdf")},
+            headers=h1,
+        )
+        assert client.get(f"/applications/{aid}", headers=h1).json()["last_score_error"] is None
+
+
+def test_day21_stale_claim_recovery_resets_only_old_claims(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(extract, "ALLOWED_SLIP_DIRS", extract.ALLOWED_SLIP_DIRS)
+    now_t = [time.time()]
+
+    def _clock() -> float:
+        return now_t[0]
+
+    repo = InMemoryRepository()
+    hdrs = _seed_test_officers(repo)
+    old_time = datetime.fromtimestamp(now_t[0] - 12 * 60, tz=timezone.utc).isoformat()
+    fresh_time = datetime.fromtimestamp(now_t[0] - 2 * 60, tz=timezone.utc).isoformat()
+    for aid, upd in (("APP-STALE1", old_time), ("APP-FRESH1", fresh_time)):
+        repo.create_application(
+            ApplicationRecord(
+                application_id=aid,
+                status="scoring",
+                full_name="Test Applicant",
+                employer_name="Demo Corp",
+                designation=None,
+                employment_years=3.0,
+                declared_monthly_income=100_000,
+                requested_loan_amount=300_000,
+                loan_term_months=12,
+                model_inputs={"ext_source_1": 0.5},
+                client_reference=None,
+                created_by="OFF-01",
+                created_at=upd,
+                updated_at=upd,
+            )
+        )
+
+    settings = _make_test_settings(tmp_path, SCORE_STALE_MINUTES="10")
+    store, embedder = _make_fake_store_and_embedder()
+    app = create_app(
+        settings=settings,
+        services=ServiceOverrides(
+            repository=repo,
+            llm_client=FakeLLMClient(responses=[_clean_extraction_json()]),
+            embedder=embedder,
+            policy_store=store,
+            fake_scorer=_make_fake_scorer(),
+            checkpointer=MemorySaver(),
+            enable_rag_answer=False,
+            use_db_pool=False,
+            clock=_clock,
+        ),
+    )
+    with TestClient(app) as client:
+        # Startup recovery already ran: stale reset, fresh preserved
+        d_stale = client.get("/applications/APP-STALE1", headers=hdrs["OFF-01"]).json()
+        d_fresh = client.get("/applications/APP-FRESH1", headers=hdrs["OFF-01"]).json()
+        assert d_stale["status"] == "document_uploaded"
+        assert d_stale["last_score_error"] == "scoring_stale_timeout"
+        assert d_fresh["status"] == "scoring"
+
+        # Advance clock past 10 minutes -> explicit recovery resets APP-FRESH1 too
+        now_t[0] += 10 * 60
+        recovered = recover_stale_claims(app.state.services)
+        assert recovered == ["APP-FRESH1"]
+        d_fresh2 = client.get("/applications/APP-FRESH1", headers=hdrs["OFF-01"]).json()
+        assert d_fresh2["status"] == "document_uploaded"
+        assert d_fresh2["last_score_error"] == "scoring_stale_timeout"
+
+
+def test_day21_policy_rules_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app, _s, _r, hdrs = _build_test_client(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        # Unauthenticated blocked
+        assert client.get("/policy/rules").status_code == 401
+        assert client.get("/policy/rules/R-4.8").status_code == 401
+
+        # All authenticated roles (officer, senior_officer, admin) allowed
+        for oid in ("OFF-01", "OFF-02", "ADM-01"):
+            r = client.get("/policy/rules", headers=hdrs[oid])
+            assert r.status_code == 200
+            body = r.json()
+            assert body["policy_version"] == "v1.1"
+            assert body["total"] == 56
+            assert len(body["rules"]) == 56
+            assert body["thresholds"] == {"t_low_percent": 13.2, "t_high_percent": 29.0}
+
+        # Single valid rule
+        r_one = client.get("/policy/rules/R-4.8", headers=hdrs["OFF-01"])
+        assert r_one.status_code == 200
+        assert r_one.json()["rule_id"] == "R-4.8"
+        assert r_one.json()["section_number"] == 4
+
+        # Unknown rule ID -> 404
+        assert client.get("/policy/rules/R-99.99", headers=hdrs["OFF-01"]).status_code == 404
+
+        # Strict pattern enforcement -> 422
+        for bad in ("not-a-rule", "R-1.2.3", "R-abc.1", "R-100.1"):
+            r_bad = client.get(f"/policy/rules/{bad}", headers=hdrs["OFF-01"])
+            assert r_bad.status_code == 422
+            assert r_bad.json()["error"]["code"] == "validation_error"

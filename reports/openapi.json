@@ -1216,6 +1216,16 @@
               "default": false,
               "title": "Force"
             }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Wait"
+            }
           }
         ],
         "responses": {
@@ -1224,6 +1234,15 @@
             "content": {
               "application/json": {
                 "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ScoreResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ScoreAcceptedResponse"
+                    }
+                  ],
+                  "title": "Response Score Application Applications  Application Id  Score Post",
                   "$ref": "#/components/schemas/ScoreResult"
                 }
               }
@@ -1338,6 +1357,16 @@
               }
             },
             "description": "Gateway Timeout"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScoreAcceptedResponse"
+                }
+              }
+            },
+            "description": "Accepted"
           }
         }
       }
@@ -1928,6 +1957,289 @@
           }
         ]
       }
+    },
+    "/policy/rules": {
+      "get": {
+        "tags": [
+          "Policy"
+        ],
+        "summary": "List Policy Rules",
+        "operationId": "list_policy_rules_policy_rules_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyRulesListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Gateway Timeout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/policy/rules/{rule_id}": {
+      "get": {
+        "tags": [
+          "Policy"
+        ],
+        "summary": "Get Policy Rule",
+        "operationId": "get_policy_rule_policy_rules__rule_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyRuleItem"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2109,6 +2421,50 @@
             "type": "string",
             "title": "Updated At"
           },
+          "latest_document_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Document Version"
+          },
+          "latest_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Zone"
+          },
+          "latest_recommendation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Recommendation"
+          },
+          "requires_second_review": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Second Review"
+          },
           "model_inputs": {
             "additionalProperties": {
               "anyOf": [
@@ -2152,6 +2508,17 @@
                 "type": "null"
               }
             ]
+          },
+          "last_score_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Score Error"
           }
         },
         "additionalProperties": false,
@@ -2171,7 +2538,7 @@
           "model_inputs"
         ],
         "title": "ApplicationDetail",
-        "description": "Full application view including latest document, active score, and latest decision."
+        "description": "Full application view including latest document, active score, latest decision, and last score error."
       },
       "ApplicationListResponse": {
         "properties": {
@@ -2283,6 +2650,50 @@
           "updated_at": {
             "type": "string",
             "title": "Updated At"
+          },
+          "latest_document_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Document Version"
+          },
+          "latest_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Zone"
+          },
+          "latest_recommendation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Recommendation"
+          },
+          "requires_second_review": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Second Review"
           }
         },
         "additionalProperties": false,
@@ -2939,6 +3350,101 @@
         "title": "OfficerProfile",
         "description": "Authenticated caller identity returned by GET /auth/me."
       },
+      "PolicyRuleItem": {
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id"
+          },
+          "section_number": {
+            "type": "integer",
+            "title": "Section Number"
+          },
+          "section_title": {
+            "type": "string",
+            "title": "Section Title"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "rule_id",
+          "section_number",
+          "section_title",
+          "title",
+          "body",
+          "tags"
+        ],
+        "title": "PolicyRuleItem",
+        "description": "Single parsed lending policy rule."
+      },
+      "PolicyRulesListResponse": {
+        "properties": {
+          "policy_version": {
+            "type": "string",
+            "title": "Policy Version"
+          },
+          "thresholds": {
+            "$ref": "#/components/schemas/PolicyThresholdsDisplay"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/PolicyRuleItem"
+            },
+            "type": "array",
+            "title": "Rules"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "policy_version",
+          "thresholds",
+          "total",
+          "rules"
+        ],
+        "title": "PolicyRulesListResponse",
+        "description": "Cached policy ruleset and thresholds returned by GET /policy/rules."
+      },
+      "PolicyThresholdsDisplay": {
+        "properties": {
+          "t_low_percent": {
+            "type": "number",
+            "title": "T Low Percent"
+          },
+          "t_high_percent": {
+            "type": "number",
+            "title": "T High Percent"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "t_low_percent",
+          "t_high_percent"
+        ],
+        "title": "PolicyThresholdsDisplay",
+        "description": "Model risk band boundary cutoffs expressed in percent for UI display."
+      },
       "ReviewPacket": {
         "properties": {
           "application_id": {
@@ -3165,6 +3671,27 @@
         ],
         "title": "RiskFactor",
         "description": "Single top-5 TreeSHAP log-odds association (never a causal claim)."
+      },
+      "ScoreAcceptedResponse": {
+        "properties": {
+          "application_id": {
+            "type": "string",
+            "title": "Application Id"
+          },
+          "status": {
+            "type": "string",
+            "const": "scoring",
+            "title": "Status",
+            "default": "scoring"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "application_id"
+        ],
+        "title": "ScoreAcceptedResponse",
+        "description": "Asynchronous scoring acceptance response returned by POST /score?wait=false."
       },
       "ScoreResult": {
         "properties": {

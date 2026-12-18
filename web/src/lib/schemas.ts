@@ -1,0 +1,453 @@
+import { z } from "zod";
+import type { components } from "@/lib/api-types.generated";
+
+export const APPLICATION_STATUS_VALUES = [
+  "received",
+  "document_uploaded",
+  "scoring",
+  "pending_review",
+  "awaiting_second_review",
+  "decided",
+  "documents_requested",
+  "escalated",
+] as const;
+
+export const OFFICER_ROLE_VALUES = ["officer", "senior_officer", "admin"] as const;
+
+export type ApplicationStatus = (typeof APPLICATION_STATUS_VALUES)[number];
+export type OfficerRole = (typeof OFFICER_ROLE_VALUES)[number];
+
+export interface ModelInputSpec {
+  key: keyof ModelInputsFormValues;
+  label: string;
+  min: number;
+  max: number;
+  integerOnly: boolean;
+  step: string;
+  hint: string;
+}
+
+export interface ModelInputsFormValues {
+  ext_source_1?: number;
+  ext_source_2?: number;
+  ext_source_3?: number;
+  credit_utilization?: number;
+  late_payment_share?: number;
+  debt_to_income_ratio?: number;
+  previous_refusals?: number;
+  bureau_loans_count?: number;
+  active_credit_lines?: number;
+  savings_buffer_months?: number;
+}
+
+export const MODEL_INPUT_SPECS: readonly ModelInputSpec[] = [
+  {
+    key: "ext_source_1",
+    label: "External Bureau Score 1",
+    min: 0,
+    max: 1,
+    integerOnly: false,
+    step: "0.01",
+    hint: "Normalized score between 0 and 1",
+  },
+  {
+    key: "ext_source_2",
+    label: "External Bureau Score 2",
+    min: 0,
+    max: 1,
+    integerOnly: false,
+    step: "0.01",
+    hint: "Normalized score between 0 and 1",
+  },
+  {
+    key: "ext_source_3",
+    label: "External Bureau Score 3",
+    min: 0,
+    max: 1,
+    integerOnly: false,
+    step: "0.01",
+    hint: "Normalized score between 0 and 1",
+  },
+  {
+    key: "credit_utilization",
+    label: "Credit Utilization Ratio",
+    min: 0,
+    max: 5,
+    integerOnly: false,
+    step: "0.01",
+    hint: "Ratio between 0 and 5",
+  },
+  {
+    key: "late_payment_share",
+    label: "Late Payment Share",
+    min: 0,
+    max: 1,
+    integerOnly: false,
+    step: "0.01",
+    hint: "Fraction between 0 and 1",
+  },
+  {
+    key: "debt_to_income_ratio",
+    label: "Debt-to-Income Ratio",
+    min: 0,
+    max: 20,
+    integerOnly: false,
+    step: "0.01",
+    hint: "Ratio between 0 and 20",
+  },
+  {
+    key: "previous_refusals",
+    label: "Previous Refusals",
+    min: 0,
+    max: 100,
+    integerOnly: true,
+    step: "1",
+    hint: "Whole integer 0..100",
+  },
+  {
+    key: "bureau_loans_count",
+    label: "Bureau Loans Count",
+    min: 0,
+    max: 200,
+    integerOnly: true,
+    step: "1",
+    hint: "Whole integer 0..200",
+  },
+  {
+    key: "active_credit_lines",
+    label: "Active Credit Lines",
+    min: 0,
+    max: 200,
+    integerOnly: true,
+    step: "1",
+    hint: "Whole integer 0..200",
+  },
+  {
+    key: "savings_buffer_months",
+    label: "Savings Buffer (Months)",
+    min: 0,
+    max: 1200,
+    integerOnly: false,
+    step: "0.5",
+    hint: "Months between 0 and 1200",
+  },
+] as const;
+
+export const ALLOWED_MODEL_INPUT_KEYS = MODEL_INPUT_SPECS.map((s) => s.key) as readonly string[];
+
+export const ModelInputsSchema = z
+  .object({
+    ext_source_1: z.number().finite().min(0).max(1).optional(),
+    ext_source_2: z.number().finite().min(0).max(1).optional(),
+    ext_source_3: z.number().finite().min(0).max(1).optional(),
+    credit_utilization: z.number().finite().min(0).max(5).optional(),
+    late_payment_share: z.number().finite().min(0).max(1).optional(),
+    debt_to_income_ratio: z.number().finite().min(0).max(20).optional(),
+    previous_refusals: z.number().int().min(0).max(100).optional(),
+    bureau_loans_count: z.number().int().min(0).max(200).optional(),
+    active_credit_lines: z.number().int().min(0).max(200).optional(),
+    savings_buffer_months: z.number().finite().min(0).max(1200).optional(),
+  })
+  .strict();
+
+function collapseAndCheckString(minLen: number, maxLen: number, label: string) {
+  return z
+    .string()
+    .transform((s) => s.replace(/[\x00-\x1f\x7f]+/g, " ").trim().replace(/\s+/g, " "))
+    .refine((s) => s.length >= minLen, { message: `${label} is required.` })
+    .refine((s) => s.length <= maxLen, {
+      message: `${label} must not exceed ${maxLen} characters.`,
+    });
+}
+
+export const ApplicationCreateSchema = z
+  .object({
+    full_name: collapseAndCheckString(1, 120, "Full name"),
+    employer_name: collapseAndCheckString(1, 120, "Employer name"),
+    designation: z
+      .string()
+      .nullable()
+      .optional()
+      .transform((v) => {
+        if (!v) return null;
+        const cleaned = v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().replace(/\s+/g, " ");
+        return cleaned.length > 0 ? cleaned : null;
+      })
+      .refine((v) => v === null || v.length <= 120, {
+        message: "Designation must not exceed 120 characters.",
+      }),
+    employment_years: z
+      .number({ error: "Employment years must be a number." })
+      .finite("Employment years must be finite.")
+      .min(0, "Employment years must be at least 0.")
+      .max(60, "Employment years must not exceed 60."),
+    declared_monthly_income: z
+      .number({ error: "Monthly income must be a whole number." })
+      .int("Monthly income must be a whole PKR integer.")
+      .min(1, "Monthly income must be at least PKR 1.")
+      .max(1_000_000_000, "Monthly income must not exceed PKR 1,000,000,000."),
+    requested_loan_amount: z
+      .number({ error: "Requested loan amount must be a whole number." })
+      .int("Requested loan amount must be a whole PKR integer.")
+      .min(1, "Requested loan amount must be at least PKR 1.")
+      .max(1_000_000_000, "Requested loan amount must not exceed PKR 1,000,000,000."),
+    loan_term_months: z
+      .number({ error: "Loan term must be a whole number of months." })
+      .int("Loan term must be a whole integer.")
+      .min(1, "Loan term must be at least 1 month.")
+      .max(600, "Loan term must not exceed 600 months."),
+    model_inputs: ModelInputsSchema.default({}),
+    client_reference: z
+      .string()
+      .nullable()
+      .optional()
+      .transform((v) => {
+        if (!v) return null;
+        const cleaned = v.replace(/[\x00-\x1f\x7f]+/g, " ").trim().replace(/\s+/g, " ");
+        return cleaned.length > 0 ? cleaned : null;
+      })
+      .refine((v) => v === null || v.length <= 64, {
+        message: "Client reference must not exceed 64 characters.",
+      }),
+  })
+  .strict();
+
+export type ApplicationCreateInput = z.input<typeof ApplicationCreateSchema>;
+export type ApplicationCreateValidated = z.output<typeof ApplicationCreateSchema>;
+
+// Compile-time guard keeping TypeScript payload aligned with generated OpenAPI contract
+type OpenApiApplicationCreate = components["schemas"]["ApplicationCreate"];
+type _EnsureAssignable = ApplicationCreateValidated extends OpenApiApplicationCreate ? true : never;
+const _assertOpenApiSync: _EnsureAssignable = true;
+void _assertOpenApiSync;
+
+export const HealthResponseSchema = z.object({
+  status: z.enum(["ok", "degraded"]),
+  model_loaded: z.boolean(),
+  artifacts_verified: z.boolean(),
+  demo_mode: z.boolean(),
+  checkpoint_backend: z.string(),
+  policy_version: z.string(),
+  model_version: z.string(),
+  calibrator_version: z.string(),
+  generation_model: z.string(),
+  embedding_model: z.string(),
+});
+export type HealthResponse = z.infer<typeof HealthResponseSchema>;
+
+export const ErrorResponseSchema = z.object({
+  error: z.object({
+    code: z.string(),
+    message: z.string(),
+    details: z.unknown().optional(),
+    request_id: z.string(),
+  }),
+});
+export type ErrorResponse = z.infer<typeof ErrorResponseSchema>;
+
+export const LoginRequestSchema = z.object({
+  username: z.string().trim().min(1, "Username is required.").max(64),
+  password: z.string().min(1, "Password is required.").max(128),
+});
+
+// Server-only upstream login schema (includes access_token; never returned to client)
+export const UpstreamLoginResponseSchema = z.object({
+  access_token: z.string().min(10),
+  token_type: z.literal("Bearer"),
+  expires_in: z.number().int().positive(),
+  officer_id: z.string(),
+  username: z.string(),
+  role: z.enum(OFFICER_ROLE_VALUES),
+});
+
+// Browser-safe login response from BFF (no token)
+export const BffSessionResponseSchema = z.object({
+  officerId: z.string(),
+  role: z.enum(OFFICER_ROLE_VALUES),
+  expiresAt: z.string(),
+});
+export type BffSessionResponse = z.infer<typeof BffSessionResponseSchema>;
+
+export const OfficerProfileSchema = z.object({
+  officer_id: z.string(),
+  username: z.string(),
+  role: z.enum(OFFICER_ROLE_VALUES),
+  active: z.boolean(),
+  last_login_at: z.string().nullable().optional(),
+});
+export type OfficerProfile = z.infer<typeof OfficerProfileSchema>;
+
+export const DocumentMetadataSchema = z.object({
+  document_id: z.string(),
+  application_id: z.string(),
+  version: z.number().int(),
+  original_filename: z.string(),
+  content_type: z.string(),
+  size_bytes: z.number().int(),
+  sha256: z.string(),
+  page_count: z.number().int(),
+  demo_marker_verified: z.boolean(),
+  uploaded_by: z.string(),
+  uploaded_at: z.string(),
+});
+export type DocumentMetadata = z.infer<typeof DocumentMetadataSchema>;
+
+export const FlagSummarySchema = z.object({
+  flag: z.string(),
+  severity: z.string(),
+  rule_ids: z.array(z.string()),
+  summary: z.string(),
+});
+
+export const RiskFactorSchema = z.object({
+  feature: z.string(),
+  friendly_name: z.string(),
+  value: z.unknown().nullable().optional(),
+  contribution: z.number(),
+  abs_contribution: z.number(),
+  direction: z.string(),
+});
+
+export const SupportingRuleSchema = z.object({
+  rule_id: z.string(),
+  title: z.string(),
+  score: z.number(),
+  snippet: z.string(),
+});
+
+export const ScoreResultSchema = z.object({
+  application_id: z.string(),
+  document_version: z.number().int(),
+  document_sha256: z.string(),
+  flags: z.array(FlagSummarySchema),
+  verified_net_salary: z.number().int().nullable(),
+  raw_probability: z.number().nullable().optional(),
+  calibrated_probability: z.number().nullable(),
+  calibrated_risk_display: z.string(),
+  zone: z.string(),
+  top_factors: z.array(RiskFactorSchema),
+  top_factors_note: z.string(),
+  recommendation: z.string(),
+  applicable_rule_ids: z.array(z.string()),
+  supporting_rules: z.array(SupportingRuleSchema),
+  memo_text: z.string(),
+  memo_source: z.string(),
+  requires_second_review: z.boolean(),
+  pending_stage: z.string().nullable().optional(),
+  model_version: z.string(),
+  calibrator_version: z.string(),
+  policy_version: z.string(),
+  model_hash: z.string(),
+  scored_at: z.string(),
+  errors: z.array(z.string()),
+});
+export type ScoreResult = z.infer<typeof ScoreResultSchema>;
+
+export const ScoreAcceptedResponseSchema = z.object({
+  application_id: z.string(),
+  status: z.literal("scoring"),
+});
+
+export const ScoreEndpointResponseSchema = z.union([
+  ScoreResultSchema,
+  ScoreAcceptedResponseSchema,
+]);
+
+export const FirstReviewSummarySchema = z.object({
+  officer_id: z.string(),
+  action: z.enum(["approve", "decline", "request_documents", "escalate"]),
+  reason: z.string(),
+  decided_at: z.string().nullable().optional(),
+});
+
+export const DecisionResultSchema = z.object({
+  application_id: z.string(),
+  status: z.enum(APPLICATION_STATUS_VALUES),
+  action: z.enum(["approve", "decline", "request_documents", "escalate"]),
+  reason: z.string(),
+  officer_id: z.string(),
+  requires_second_review: z.boolean(),
+  pending_stage: z.string().nullable().optional(),
+  final_action: z.enum(["approve", "decline", "request_documents", "escalate"]).nullable().optional(),
+  first_review: FirstReviewSummarySchema.nullable().optional(),
+  second_review: FirstReviewSummarySchema.nullable().optional(),
+  audit_id: z.string().nullable().optional(),
+  decided_at: z.string(),
+});
+
+export const ApplicationSummarySchema = z.object({
+  application_id: z.string(),
+  status: z.enum(APPLICATION_STATUS_VALUES),
+  full_name: z.string(),
+  employer_name: z.string(),
+  designation: z.string().nullable().optional(),
+  employment_years: z.number(),
+  declared_monthly_income: z.number().int(),
+  requested_loan_amount: z.number().int(),
+  loan_term_months: z.number().int(),
+  client_reference: z.string().nullable().optional(),
+  created_by: z.string(),
+  created_at: z.string(),
+  updated_at: z.string(),
+  latest_document_version: z.number().int().nullable().optional(),
+  latest_zone: z.string().nullable().optional(),
+  latest_recommendation: z.string().nullable().optional(),
+  requires_second_review: z.boolean().nullable().optional(),
+});
+export type ApplicationSummary = z.infer<typeof ApplicationSummarySchema>;
+
+export const ApplicationListResponseSchema = z.object({
+  items: z.array(ApplicationSummarySchema),
+  total: z.number().int(),
+  limit: z.number().int(),
+  offset: z.number().int(),
+});
+export type ApplicationListResponse = z.infer<typeof ApplicationListResponseSchema>;
+
+export const ApplicationDetailSchema = ApplicationSummarySchema.extend({
+  model_inputs: z.record(z.string(), z.number()),
+  latest_document: DocumentMetadataSchema.nullable().optional(),
+  latest_score: ScoreResultSchema.nullable().optional(),
+  latest_decision: DecisionResultSchema.nullable().optional(),
+  last_score_error: z.string().nullable().optional(),
+});
+export type ApplicationDetail = z.infer<typeof ApplicationDetailSchema>;
+
+export const PolicyRuleItemSchema = z.object({
+  rule_id: z.string(),
+  section_number: z.number().int(),
+  section_title: z.string(),
+  title: z.string(),
+  body: z.string(),
+  tags: z.array(z.string()),
+});
+
+export const PolicyRulesListResponseSchema = z.object({
+  policy_version: z.string(),
+  thresholds: z.object({
+    t_low_percent: z.number(),
+    t_high_percent: z.number(),
+  }),
+  total: z.number().int(),
+  rules: z.array(PolicyRuleItemSchema),
+});
+
+export type ParseResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; errorCode: string };
+
+/**
+ * Validate untrusted API JSON with Zod. Never logs payload values—only a safe context code.
+ */
+export function safeParseApiPayload<T>(
+  schema: z.ZodType<T>,
+  raw: unknown,
+  contextCode: string
+): ParseResult<T> {
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    console.error(`[lendsense-ui] invalid_api_response:${contextCode}`);
+    return { ok: false, errorCode: `invalid_response_${contextCode}` };
+  }
+  return { ok: true, data: parsed.data };
+}
