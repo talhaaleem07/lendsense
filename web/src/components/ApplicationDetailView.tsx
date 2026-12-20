@@ -112,6 +112,7 @@ export function ApplicationDetailView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const scoringStartedAtRef = useRef<number | null>(null);
+  const detailInFlightRef = useRef(false);
 
   const detailStatusRef = useRef<string | null>(null);
   useRateLimitCountdown(rateLimitSeconds, setRateLimitSeconds);
@@ -154,6 +155,10 @@ export function ApplicationDetailView({
 
   const fetchDetail = useCallback(
     async (opts: { background?: boolean } = {}) => {
+      if (opts.background && detailInFlightRef.current) {
+        return null;
+      }
+      detailInFlightRef.current = true;
       if (!opts.background) {
         setLoading(true);
       }
@@ -191,15 +196,18 @@ export function ApplicationDetailView({
             setRateLimitSeconds(err.retryAfterSeconds ?? 30);
           } else if (isServerUnavailableError(err)) {
             triggerWaking();
-            setLoadError("Waiting for the demo server to wake up...");
-          } else {
+            if (!opts.background) {
+              setLoadError("Waiting for the demo server to wake up...");
+            }
+          } else if (!opts.background) {
             setLoadError(err.message);
           }
-        } else {
+        } else if (!opts.background) {
           setLoadError("Failed to load application detail.");
         }
         return null;
       } finally {
+        detailInFlightRef.current = false;
         if (mountedRef.current) {
           setLoading(false);
         }

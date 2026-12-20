@@ -83,13 +83,13 @@ Dependencies are exact-pinned in `package.json` and `package-lock.json` (`next`,
 
 ## Browser E2E (`npm run e2e`)
 
-`scripts/e2e.mjs` runs `scripts/e2e_stack.py` with the repo `.venv`. The harness:
+`scripts/e2e.mjs` runs `scripts/e2e_stack.py` with the repo `.venv`. No Playwright browser download is needed when Microsoft Edge or Google Chrome is installed locally: set `E2E_BROWSER_CHANNEL` (`msedge` default, `chrome` fallback). The harness:
 
-1. Stops immediately (before touching the database) if the Playwright Chromium browser is missing (`npx playwright install chromium`).
-2. Creates a temporary schema `test_<uuid>`, runs migrations, and creates temporary officers (officer, officer2, senior1, senior2, admin, plus a throwaway lockout account) with random passwords that are never printed or written to disk; Playwright receives them only through child-process environment variables.
+1. Verifies that the chosen `E2E_BROWSER_CHANNEL` executable exists locally before touching the database.
+2. Creates a temporary schema `smoke_<uuid>`, runs migrations, and creates temporary officers (officer, officer2, senior1, senior2, admin, plus a throwaway lockout account) with random passwords that are never printed or written to disk; Playwright receives them only through child-process environment variables.
 3. Starts the API (single worker, Postgres repository + checkpointer, `DEMO_MODE=true`, `DOCS_ENABLED=false`) and the production web build, waits for both, runs `e2e/e1..e4*.spec.ts`, then always stops both processes and drops the schema.
 
-Traces are disabled (a trace's action log would contain the typed password); videos/screenshots are kept only on failure under the git-ignored `test-results/`. Screenshots for the report are written to `../reports/ui/` with the password field masked.
+Traces, videos, and automatic screenshots are disabled (`off`) so typed passwords are never recorded. Screenshots for the report are written via explicit `shot()` calls to `../reports/ui/` with `input[type="password"]` masked.
 
 ---
 

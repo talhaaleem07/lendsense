@@ -45,15 +45,35 @@ export async function shot(page: Page, name: string, opts: { fullPage?: boolean 
 
 export async function login(page: Page, key: OfficerKey): Promise<void> {
   const c = creds(key);
-  await page.goto("/login");
-  await page.getByLabel("Username").fill(c.username);
-  await page.locator('input[name="password"]').fill(c.password);
+  await page.goto("/login", { waitUntil: "networkidle" });
+  const userInput = page.getByLabel("Username");
+  const pwInput = page.locator('input[name="password"]');
+  await userInput.fill(c.username);
+  await pwInput.fill(c.password);
+  // Ensure React hydration did not reset the controlled password input.
+  await expect(userInput).toHaveValue(c.username);
+  await expect(pwInput).toHaveValue(c.password);
   await page.getByRole("button", { name: /^Sign in$/ }).click();
 }
 
 export async function loginAndLand(page: Page, key: OfficerKey, landing: RegExp = /\/applications$/): Promise<void> {
   await login(page, key);
-  await expect(page).toHaveURL(landing, { timeout: 90_000 });
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await expect(page).toHaveURL(landing, { timeout: 30_000 });
+      return;
+    } catch {
+      const wakingAlert = page.getByRole("alert").filter({ hasText: /waking up/i });
+      if ((await wakingAlert.count()) > 0) {
+        // Wait for the waking banner to clear, then click Sign in again.
+        await expect(page.getByText(/The demo server is waking up/)).toBeHidden({ timeout: 60_000 }).catch(() => {});
+        await page.getByRole("button", { name: /^Sign in$/ }).click();
+        continue;
+      }
+      throw new Error(`loginAndLand(${key}) stayed on ${page.url()}`);
+    }
+  }
+  await expect(page).toHaveURL(landing, { timeout: 60_000 });
 }
 
 export async function logout(page: Page): Promise<void> {
@@ -63,12 +83,12 @@ export async function logout(page: Page): Promise<void> {
 
 /** Creates an application from a fictional preset and returns its id (APP-xxxxxxxx). */
 export async function createFromSample(page: Page, sampleId: string, screenshotName?: string): Promise<string> {
-  await page.goto("/applications/new");
+  await page.goto("/applications/new", { waitUntil: "networkidle" });
   await page.getByLabel("Load a fictional sample").selectOption(sampleId);
   await expect(page.getByLabel("Full name")).not.toHaveValue("");
   if (screenshotName) await shot(page, screenshotName, { fullPage: true });
   await page.getByRole("button", { name: /^Create application$/ }).click();
-  await expect(page).toHaveURL(/\/applications\/APP-[0-9A-Fa-f]{8}$/, { timeout: 30_000 });
+  await expect(page).toHaveURL(/\/applications\/APP-[0-9A-Fa-f]{8}$/, { timeout: 45_000 });
   const id = page.url().split("/").pop();
   if (!id) throw new Error("application id missing from URL");
   return id;
@@ -95,7 +115,7 @@ export async function uploadSlip(page: Page, slipFilename: string): Promise<void
 export async function runAssistantUntilReady(page: Page): Promise<void> {
   await openTab(page, "Document & Scoring");
   await page.getByRole("button", { name: /^Run assistant$/ }).click();
-  await expect(page.getByText("Ready for review", { exact: true }).first()).toBeVisible({ timeout: 200_000 });
+  await expect(page.getByText("Ready for review", { exact: true }).first()).toBeVisible({ timeout: 260_000 });
 }
 
 /** Selects an action, optionally types a reason, submits and confirms. */

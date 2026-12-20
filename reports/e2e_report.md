@@ -1,4 +1,4 @@
-# LendSense Day 22 E2E Report
+# LendSense Day 22 / 22b E2E Report
 
 ## Environment
 
@@ -6,42 +6,51 @@
 |---|---|
 | OS | `Microsoft Windows NT 10.0.22631.0` |
 | Node.js / npm | `v24.11.1` / `11.6.2` |
-| Playwright | `@playwright/test` `1.66.1` (`playwright.config.ts`, `web/e2e/*.spec.ts`, `web/scripts/e2e.mjs`) |
-| Chromium browser | **Not installed (blocked)** — `npx playwright install chromium` failed due to CDN timeouts/DNS (`ETIMEDOUT` on `storage.googleapis.com`, `ENOTFOUND` on `cdn.playwright.dev`, stalled >4 min on retry without creating a `chromium-*` binary). Per task instructions, browser execution was stopped cleanly and no fake screenshots were generated. |
+| Playwright | `@playwright/test` `1.66.1` (`web/playwright.config.ts`, `web/e2e/*.spec.ts`, `web/scripts/e2e.mjs`) |
+| Browser (installed locally) | **Microsoft Edge `159.0.4402.55`** via Playwright `channel: "msedge"` (`E2E_BROWSER_CHANNEL`, default `"msedge"`, `"chrome"` `159.0.8154.107` fallback) — no Playwright browser download needed. |
 
 ---
 
-## Playwright Suite & Harness (Ready to Run)
+## Playwright Browser Run (`npm run e2e`, `smoke_d0ba5b1cbc15`)
 
 - **Harness:** `cd web && npm run e2e` -> `web/scripts/e2e.mjs` -> `web/scripts/e2e_stack.py`
-  - Pre-flight aborts before touching Neon if Chromium is missing.
-  - Creates isolated temporary schema `test_<uuid>`, runs migrations + `PostgresSaver` setup, creates 6 temporary officers (`officer`, `officer2`, `senior1`, `senior2`, `admin`, `lockout`) with runtime-generated random passwords passed strictly via child-process environment variables.
-  - Starts `uvicorn api.main:app --workers 1` (`DEMO_MODE=true`, `DOCS_ENABLED=false`) and production `next start`, runs `npx playwright test`, and always stops processes + drops the temporary schema in `finally`.
-- **Trace/Video Policy:** `trace: "off"` (so typed passwords never enter trace logs); `video: "retain-on-failure"`, `screenshot: "only-on-failure"` under git-ignored `web/test-results/`. Login screenshots mask `input[type="password"]`.
+  - Pre-flight checks the `E2E_BROWSER_CHANNEL` executable on disk before touching Neon.
+  - Created isolated temporary schema `smoke_d0ba5b1cbc15`, ran migrations + `PostgresSaver` setup, and created 6 temporary officers (`officer`, `officer2`, `senior1`, `senior2`, `admin`, `lockout`) with runtime-generated random passwords passed only via child-process environment variables.
+  - Started `uvicorn api.main:app --workers 1` (`DEMO_MODE=true`, `DOCS_ENABLED=false`) and production `next start`, ran all 4 specs in headless Microsoft Edge, then stopped both processes and dropped `smoke_d0ba5b1cbc15` (`leftover temp schemas=0; live child processes=0`, total `499.5 s`).
+- **Trace/Video Policy:** `trace: "off"`, `video: "off"`, automatic `screenshot: "off"`. Screenshots are captured only via explicit `shot()` calls with `input[type="password"]` masked.
 
-| Spec | File | Status |
-|---|---|---|
-| E1 Happy path (`APP-0036`) | `web/e2e/e1-happy-path.spec.ts` | Authored, linted, typechecked, listed (`npx playwright test --list`); **not executed** (no Chromium binary) |
-| E2 Injection & four-eyes (`APP-0015`) | `web/e2e/e2-injection-four-eyes.spec.ts` | Authored, linted, typechecked, listed; **not executed** (no Chromium binary) |
-| E3 Upload errors & missing field (`APP-0024`) | `web/e2e/e3-documents-missing.spec.ts` | Authored, linted, typechecked, listed; **not executed** (no Chromium binary) |
-| E4 Auth lockout & admin verify | `web/e2e/e4-auth-and-admin.spec.ts` | Authored, linted, typechecked, listed; **not executed** (no Chromium binary) |
+| Scenario | Steps Verified in Headless Edge | Result | Duration |
+|---|---|---|---|
+| **E1 Happy Path (`APP-0036`)** | Login as `officer1` -> create `APP-0036` sample -> upload `slip_036.pdf` -> `Run assistant` -> wait for `Ready for review` -> Review tab (`10.74%`, `low`, `approve_eligible`, `R-2.1` citation dialog open + Escape) -> `Approve` with confirmation -> `decided` -> Audit timeline -> `/applications` desktop + `390x844` mobile list & review -> logout | **PASS** | `1.9 m` |
+| **E2 Injection & Four-Eyes (`APP-0015`)** | `officer1` creates `APP-0015` sample, uploads `slip_015.pdf`, scores -> Review shows quarantine copy & **zero** injected text on full page, `manual_review`, `second review`, `"This case needs a senior officer"` -> `senior1` empty-reason `Approve` refused (`Decision refused` alert), submits `Request documents` -> `Awaiting 2nd review` -> `senior1` locked on 2nd review -> `senior2` completes 2nd review -> `Documents requested` -> Audit shows both senior actors | **PASS** | `3.4 m` |
+| **E3 Documents & Missing Field (`APP-0024`)** | Create `APP-0024` sample -> non-PDF rejected, `>2 MB` rejected, valid PDF without demo marker shows `"Only synthetic demo documents are accepted"` -> upload `slip_024.pdf` -> score (`Request documents`) -> submit `Request documents` -> `Documents requested` -> logout | **PASS** | `1.3 m` |
+| **E4 Auth & Admin** | Wrong password generic error -> repeated failures trigger `429` lockout countdown (`\d+ s`) -> `officer1` redirected from `/admin` -> `admin` lands on `/admin`, clicks `Verify audit chain` (`Audit chain verified — OK`) -> logout -> `/admin` reload redirects to `/login` | **PASS** | `46.8 s` |
 
-### Planned Screenshot Matrix (`reports/ui/`, pending Chromium)
-
-Target files configured in `web/e2e/*.spec.ts` (`1440x900` desktop, `390x844` mobile for `13`/`14`):
-`01_login.png`, `02_list.png`, `03_new_application.png`, `04_document_upload.png`, `05_review_risk_and_factors.png`, `06_review_verification_and_citations.png`, `07_rule_dialog.png`, `08_memo_and_decision.png`, `09_refusal_message.png`, `10_second_review.png`, `11_audit_timeline.png`, `12_admin_verify.png`, `13_mobile_list.png`, `14_mobile_review.png`.
+Total Playwright duration: **4 passed (`7.5 m`)**.
 
 ---
 
-## Real-Stack E1–E4 Live Verification (Next.js Production BFF -> FastAPI -> Neon)
+## Screenshots (`reports/ui/`)
 
-Because Chromium could not be downloaded, all 4 E2E flows were exercised end-to-end against the real running stack (production `next start` BFF with `HttpOnly; SameSite=Strict` cookie jar + CSRF headers -> `uvicorn api.main:app` with Postgres repo & checkpointer -> Neon temporary schema `smoke_b6324be55de0` + real frozen XGBoost/calibrator + cached Gemini LLM):
+All 14 screenshots use strictly fictional demo applicants/documents with password fields masked (`1440x900` viewport desktop / `390x844` mobile; full-page shots preserve exact `1440` or `390` width):
 
-| Scenario | Steps Verified | Result | Duration |
-|---|---|---|---|
-| Stack Setup & Boot | Migrated `smoke_b6324be55de0` + seeded 6 temp officers (`60.1 s`); FastAPI ready (`29.56 s`); Next.js `next start` ready (`3.22 s`) | **PASS** | `92.89 s` |
-| **E1 Happy Path (`APP-0036`)** | Login as `officer1` -> create `APP-CEE6598A` -> upload `slip_036.pdf` -> `POST /score?wait=false` (`202`) -> poll until `pending_review` -> verify Review (`10.74%`, `low`, `approve_eligible`, no flags, `R-2.1` citation rule lookup) -> `Approve` -> `decided` -> Audit sequence (`application_created`, `document_uploaded`, `score_run`, `decision_submitted`) -> logout | **PASS** | `146.11 s` |
-| **E2 Injection & Four-Eyes (`APP-0015`)** | `officer1` creates `APP-B81C251B`, uploads `slip_015.pdf`, scores -> Review verifies `injection_present` detail `"Document contained instruction-like text and was quarantined."` and **zero** leaked injected strings in JSON -> `officer1` `approve` blocked (`403`) -> `senior1` empty-reason `approve` refused (`422 decision_refused`) -> `senior1` submits `request_documents` -> `awaiting_second_review` -> `senior1` blocked on second review (`422`) -> `senior2` completes second review -> `documents_requested` -> Audit lists distinct actors `['SEN-E2E1', 'SEN-E2E2']` | **PASS** | `176.05 s` |
-| **E3 Documents & Missing Field (`APP-0024`)** | Upload errors on `APP-A675AD4C`: non-PDF (`415`), `>2 MB` (`413`), valid PDF without demo marker (`422 demo_document_rejected`) -> upload `slip_024.pdf` -> score (`request_documents`) -> submit `request_documents` -> `documents_requested` | **PASS** | `111.20 s` |
-| **E4 Auth & Admin** | Repeated wrong passwords on throwaway account -> `429` lockout (`Retry-After` present) -> `officer1` blocked from `/admin` (`307`) & `/api/bff/admin/audit/verify` (`403`) -> `admin` verifies chain (`OK`, `total_entries=35`) -> logout -> replayed cookie returns `401` | **PASS** | `53.17 s` |
-| Cleanup | Stopped `next start` & `uvicorn`, verified `0` leftover PDFs in `api_uploads/`, dropped `smoke_b6324be55de0`, confirmed `temp_schemas_remaining=[]` and `app` counts unchanged | **PASS** | — |
+- `01_login.png` (`1440x900`, `25.8 KB`): ![01_login](ui/01_login.png)
+- `02_list.png` (`1440x900`, `52.9 KB`): ![02_list](ui/02_list.png)
+- `03_new_application.png` (`1440x1605`, `114.5 KB`): ![03_new_application](ui/03_new_application.png)
+- `04_document_upload.png` (`1440x937`, `69.9 KB`): ![04_document_upload](ui/04_document_upload.png)
+- `05_review_risk_and_factors.png` (`1440x3720`, `368.2 KB`): ![05_review_risk_and_factors](ui/05_review_risk_and_factors.png)
+- `06_review_verification_and_citations.png` (`1440x3720`, `368.2 KB`): ![06_review_verification_and_citations](ui/06_review_verification_and_citations.png)
+- `07_rule_dialog.png` (`1440x900`, `83.7 KB`): ![07_rule_dialog](ui/07_rule_dialog.png)
+- `08_memo_and_decision.png` (`1440x3720`, `369.4 KB`): ![08_memo_and_decision](ui/08_memo_and_decision.png)
+- `09_refusal_message.png` (`1440x4246`, `406.9 KB`): ![09_refusal_message](ui/09_refusal_message.png)
+- `10_second_review.png` (`1440x4320`, `412.7 KB`): ![10_second_review](ui/10_second_review.png)
+- `11_audit_timeline.png` (`1440x973`, `85.6 KB`): ![11_audit_timeline](ui/11_audit_timeline.png)
+- `12_admin_verify.png` (`1440x900`, `67.6 KB`): ![12_admin_verify](ui/12_admin_verify.png)
+- `13_mobile_list.png` (`390x933`, `47.9 KB`): ![13_mobile_list](ui/13_mobile_list.png)
+- `14_mobile_review.png` (`390x5964`, `332.7 KB`): ![14_mobile_review](ui/14_mobile_review.png)
+
+---
+
+## Complementary Day 22 HTTP-Level BFF Verification (`smoke_b6324be55de0`)
+
+Prior to Day 22b's browser run (while Chromium CDN was unreachable), all 4 scenarios (`E1–E4`) were also verified directly at the HTTP/cookie-jar layer against `next start` -> FastAPI -> Neon temporary schema `smoke_b6324be55de0` (`146.11 s`, `176.05 s`, `111.20 s`, `53.17 s`; `35` audit entries verified; `0` leftover PDFs/schemas). That HTTP check is complementary to the full Microsoft Edge DOM/visual run above.

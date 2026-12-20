@@ -54,3 +54,17 @@ Generated during Part 0 inventory (`2026-12-20`).
 ## Exact Next Step
 
 Wait for `npx playwright install chromium` (`task-1328`) to finish or fail, then either run `npm run e2e` (if Chromium installs) or run the real-stack BFF live check (`live_check_day22.py`) and finish `DOC` (`reports/e2e_report.md`, `reports/results.md`, `README.md`) + `VERIFY`.
+
+---
+
+## Day 22b Completion Update
+
+- **E1–E4 Browser Specs:** **DONE** (`4 passed (7.5 m)` in Microsoft Edge `159.0.4402.55` on temporary schema `smoke_d0ba5b1cbc15`, harness total `499.5 s`, cleanly dropped).
+- **S1 Screenshots:** **DONE** (all 14 PNGs captured in `reports/ui/`, sizes `25,792 B` to `412,690 B`, desktop `1440x900+` and mobile `390x844+`).
+- **Real UI Fixes & Regression Tests (Day 22b):**
+  1. `web/src/components/SsrWakingRecovery.tsx`: `SsrRecoveryProbe` now triggers `router.refresh()` strictly once (`triggeredRef`) when `/api/bff/health` succeeds on the initial probe, preventing the SSR waking screen from stalling when `/health` is fast while `/auth/me` timed out.
+  2. `web/src/components/ApplicationDetailView.tsx`: Added `detailInFlightRef` guard on background 2s polling (prevents overlapping `GET /applications/{id}` requests from saturating the 4-connection Neon pool) and avoided wiping out already-loaded tabs on transient `503` background polls.
+  3. Added regression test in `web/src/test/form-and-upload.test.tsx` (`33/33` Vitest passing).
+- **Test-Code Fixes (Day 22b):**
+  1. `web/e2e/helpers.ts`: Added `waitUntil: "networkidle"` + `toHaveValue` guard on login/new-application forms to avoid filling controlled inputs before SSR hydration, and added `503` waking-alert retry in `loginAndLand()`.
+  2. `web/e2e/e2-injection-four-eyes.spec.ts`: Updated status badge regex to match `"Awaiting 2nd review"` (`/awaiting.?(second|2nd).?review/i`).

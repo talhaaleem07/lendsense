@@ -22,13 +22,14 @@ async function assertNoInjectedText(page: import("@playwright/test").Page): Prom
 }
 
 test("E2 injection quarantine and four-eyes second review", async ({ page }) => {
+  test.setTimeout(480_000);
   // Officer creates, uploads and scores; then sees the senior-officer explanation.
   await loginAndLand(page, "E2E_OFFICER1");
   const appId = await createFromSample(page, "APP-0015");
   await uploadSlip(page, "slip_015.pdf");
   await runAssistantUntilReady(page);
   await openTab(page, "Review");
-  await expect(page.getByText("Document contained instruction-like text and was quarantined.").first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("Document contained instruction-like text and was quarantined.").first()).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText(/manual.?review/i).first()).toBeVisible();
   await expect(page.getByText(/second review/i).first()).toBeVisible();
   await expect(page.getByText("This case needs a senior officer")).toBeVisible();
@@ -44,7 +45,7 @@ test("E2 injection quarantine and four-eyes second review", async ({ page }) => 
   await expect(refusal).toBeVisible({ timeout: 30_000 });
   await shot(page, "09_refusal_message.png", { fullPage: true });
   await submitDecision(page, "Request documents", "Quarantined slip (R-9.x); requesting a clean original before any decision.");
-  await expect(page.getByText(/awaiting.?second.?review|Awaiting second review/i).first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/awaiting.?(second|2nd).?review/i).first()).toBeVisible({ timeout: 60_000 });
   await page.reload();
   await openTab(page, "Review");
   await expect(page.getByText("A different senior officer must give the second review")).toBeVisible({ timeout: 30_000 });

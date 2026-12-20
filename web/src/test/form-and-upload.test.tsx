@@ -9,6 +9,7 @@ import { MAX_UPLOAD_BYTES } from "@/lib/constants";
 import { ALLOWED_MODEL_INPUT_KEYS, MODEL_INPUT_SPECS } from "@/lib/schemas";
 import { NewApplicationView } from "@/components/NewApplicationView";
 import { ApplicationDetailView } from "@/components/ApplicationDetailView";
+import { SsrWakingRecovery } from "@/components/SsrWakingRecovery";
 
 const WEB_ROOT = resolve(__dirname, "../..");
 const REPO_ROOT = resolve(WEB_ROOT, "..");
@@ -371,6 +372,83 @@ describe("NewApplicationView validation, OpenAPI sync, Upload & Async Scoring Po
       const origSha = createHash("sha256").update(origPdf).digest("hex");
       expect(webSha).toBe(origSha);
       expect(sample.slip_sha256).toBe(origSha);
+    }
+  });
+
+  it("keeps detail tabs mounted during transient 503 background polling and recovers SsrWakingRecovery on first healthy probe", async () => {
+    vi.useFakeTimers(FAKE_TIMER_OPTIONS);
+    let pollCalls = 0;
+    server.use(
+      http.get("/api/bff/applications/APP-DETAIL01", () => {
+        pollCalls += 1;
+        if (pollCalls === 1) {
+          return HttpResponse.json(makeDetailPayload({ status: "scoring" }));
+        }
+        if (pollCalls === 2) {
+          return HttpResponse.json(
+            { error: { code: "upstream_timeout", message: "Backend timed out.", request_id: "req-w1" } },
+            { status: 503 }
+          );
+        }
+        return HttpResponse.json(
+          makeDetailPayload({
+            status: "pending_review",
+            latest_score: makeScoreResult(),
+          })
+        );
+      }),
+      http.get("/api/bff/applications/APP-DETAIL01/audit", () =>
+        HttpResponse.json({ application_id: "APP-DETAIL01", events: [] })
+      ),
+      http.get("*/api/bff/health", () =>
+        HttpResponse.json({
+          status: "ok",
+          model_loaded: true,
+          artifacts_verified: true,
+          demo_mode: true,
+          checkpoint_backend: "postgres",
+          policy_version: "v1.1",
+          model_version: "xgb",
+          calibrator_version: "iso",
+          embedding_model: "emb",
+          generation_model: "gen",
+        })
+      )
+    );
+
+    try {
+      const { unmount } = render(
+        <ApplicationDetailView
+          applicationId="APP-DETAIL01"
+          officerRole="officer"
+          initialTab="document"
+        />
+      );
+      await flushMicrotasksAndIO();
+      expect(screen.getByText(/Scoring in progress/i)).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      await flushMicrotasksAndIO();
+      // Transient 503 during background poll must NOT replace the page with loadError.
+      expect(screen.queryByText(/Waiting for the demo server to wake up/i)).not.toBeInTheDocument();
+      expect(screen.getByText(/Scoring in progress/i)).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2100);
+      });
+      await flushMicrotasksAndIO();
+      expect(screen.getByText("Ready for review")).toBeInTheDocument();
+      unmount();
+
+      // SsrWakingRecovery must refresh even when /api/bff/health succeeds on the first probe.
+      mockRouter.refresh.mockClear();
+      render(<SsrWakingRecovery />);
+      await flushMicrotasksAndIO();
+      expect(mockRouter.refresh).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

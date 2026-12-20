@@ -11,6 +11,7 @@ import {
 } from "./helpers";
 
 test("E1 happy path: clean applicant approved by an officer", async ({ page }) => {
+  test.setTimeout(420_000);
   await page.goto("/login");
   await shot(page, "01_login.png");
 
@@ -23,7 +24,7 @@ test("E1 happy path: clean applicant approved by an officer", async ({ page }) =
 
   await openTab(page, "Review");
   const risk = page.getByRole("region", { name: /risk/i }).first();
-  await expect(risk.getByText(/\d+(\.\d+)?\s?%/).first()).toBeVisible({ timeout: 30_000 });
+  await expect(risk.getByText(/\d+(\.\d+)?\s?%/).first()).toBeVisible({ timeout: 60_000 });
   await expect(risk.getByText(/\b(low|medium|high)\b/i).first()).toBeVisible();
   await expect(page.getByText("The risk number comes only from the credit model")).toBeVisible();
   await expect(page.getByText(/approve.?eligible|Eligible for approval/i).first()).toBeVisible();

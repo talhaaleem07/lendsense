@@ -89,11 +89,23 @@ def _kill(proc: subprocess.Popen[str] | None) -> None:
         proc.kill()
 
 
-def _chromium_installed() -> bool:
-    base = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright")
-    if not base.exists():
-        return False
-    return any(p.is_dir() and p.name.startswith("chromium") for p in base.iterdir())
+CHANNEL_EXECUTABLES: dict[str, tuple[Path, ...]] = {
+    "msedge": (
+        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+    ),
+    "chrome": (
+        Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+    ),
+}
+
+
+def _browser_executable(channel: str) -> Path | None:
+    for candidate in CHANNEL_EXECUTABLES.get(channel, ()):
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def _wait(url: str, proc: subprocess.Popen[str], logs: deque[str], seconds: float, ok) -> None:
@@ -112,16 +124,22 @@ def _wait(url: str, proc: subprocess.Popen[str], logs: deque[str], seconds: floa
 
 
 def main() -> int:
-    if not _chromium_installed():
+    channel = os.environ.get("E2E_BROWSER_CHANNEL", "msedge").strip().lower()
+    if channel not in CHANNEL_EXECUTABLES:
+        print(f'[e2e] STOP: unsupported E2E_BROWSER_CHANNEL="{channel}". Use "msedge" or "chrome".')
+        return 2
+    exe = _browser_executable(channel)
+    if exe is None:
+        other = "chrome" if channel == "msedge" else "msedge"
         print(
-            "[e2e] STOP: the Playwright Chromium browser is not installed "
-            "(run `npx playwright install chromium`). No schema was created."
+            f'[e2e] STOP: browser executable for E2E_BROWSER_CHANNEL="{channel}" was not found. '
+            f'Try E2E_BROWSER_CHANNEL={other}. No schema was created.'
         )
         return 2
 
     load_dotenv(DEFAULT_ENV_PATH, override=False)
     db_url = load_database_url()
-    schema = validate_schema_name(f"test_{uuid.uuid4().hex[:12]}")
+    schema = validate_schema_name(f"smoke_{uuid.uuid4().hex[:12]}")
     if schema in ("app", "public"):
         raise SystemExit("refusing to use a real schema")
 
@@ -195,14 +213,20 @@ def main() -> int:
         for secret_name in ("DATABASE_URL", "JWT_SECRET", "GEMINI_API_KEY"):
             pw_env.pop(secret_name, None)
         pw_env["E2E_BASE_URL"] = web_base
+        pw_env["E2E_BROWSER_CHANNEL"] = channel
         for key, (username, _role, officer_id) in ROSTER.items():
             pw_env[f"{key}_USER"] = username
             pw_env[f"{key}_PASS"] = passwords[key]
             pw_env[f"{key}_ID"] = officer_id
         npx = shutil.which("npx.cmd" if os.name == "nt" else "npx") or "npx"
-        result = subprocess.run([npx, "playwright", "test"], cwd=str(WEB_ROOT), env=pw_env, check=False)
+        extra_args = [a for a in os.environ.get("E2E_PLAYWRIGHT_ARGS", "").split() if a]
+        result = subprocess.run([npx, "playwright", "test", *extra_args], cwd=str(WEB_ROOT), env=pw_env, check=False)
         exit_code = result.returncode
         print(f"[e2e] playwright exit code {exit_code}")
+        if exit_code != 0:
+            print("[e2e] last API log lines:")
+            for line in list(api_logs)[-25:]:
+                print("   ", line)
     except Exception as exc:  # noqa: BLE001 - report a safe summary, never secrets
         print(f"[e2e] harness error: {type(exc).__name__}")
         print("[e2e] last API log lines:")
