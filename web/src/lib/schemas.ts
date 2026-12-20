@@ -315,11 +315,28 @@ export const SupportingRuleSchema = z.object({
   snippet: z.string(),
 });
 
+export const VerificationCheckItemSchema = z.object({
+  key: z.string(),
+  category: z.enum(["document", "eligibility"]),
+  label: z.string(),
+  status: z.enum(["pass", "attention", "blocking", "unavailable"]),
+  rule_ids: z.array(z.string()).default([]),
+  severity: z.string().nullable().optional(),
+  detail: z.string(),
+  months_old: z.number().int().nullable().optional(),
+  diff_pkr: z.number().int().nullable().optional(),
+  diff_pct: z.number().nullable().optional(),
+  similarity: z.number().nullable().optional(),
+  dbr_pct: z.number().nullable().optional(),
+});
+export type VerificationCheckItem = z.infer<typeof VerificationCheckItemSchema>;
+
 export const ScoreResultSchema = z.object({
   application_id: z.string(),
   document_version: z.number().int(),
   document_sha256: z.string(),
   flags: z.array(FlagSummarySchema),
+  verification_checks: z.array(VerificationCheckItemSchema).default([]),
   verified_net_salary: z.number().int().nullable(),
   raw_probability: z.number().nullable().optional(),
   calibrated_probability: z.number().nullable(),
@@ -329,6 +346,7 @@ export const ScoreResultSchema = z.object({
   top_factors_note: z.string(),
   recommendation: z.string(),
   applicable_rule_ids: z.array(z.string()),
+  rule_reasons: z.record(z.string(), z.string()).default({}),
   supporting_rules: z.array(SupportingRuleSchema),
   memo_text: z.string(),
   memo_source: z.string(),
@@ -421,6 +439,7 @@ export const PolicyRuleItemSchema = z.object({
   body: z.string(),
   tags: z.array(z.string()),
 });
+export type PolicyRuleItem = z.infer<typeof PolicyRuleItemSchema>;
 
 export const PolicyRulesListResponseSchema = z.object({
   policy_version: z.string(),
@@ -431,6 +450,79 @@ export const PolicyRulesListResponseSchema = z.object({
   total: z.number().int(),
   rules: z.array(PolicyRuleItemSchema),
 });
+export type PolicyRulesListResponse = z.infer<typeof PolicyRulesListResponseSchema>;
+
+export const HUMAN_ACTION_VALUES = [
+  "approve",
+  "decline",
+  "request_documents",
+  "escalate",
+] as const;
+export type HumanAction = (typeof HUMAN_ACTION_VALUES)[number];
+
+export const ReviewPacketSchema = z.object({
+  application_id: z.string(),
+  status: z.enum(APPLICATION_STATUS_VALUES),
+  flags: z.array(FlagSummarySchema),
+  verification_checks: z.array(VerificationCheckItemSchema).default([]),
+  declared_monthly_income: z.number().int(),
+  verified_net_salary: z.number().int().nullable(),
+  raw_probability: z.number().nullable().optional(),
+  calibrated_probability: z.number().nullable(),
+  calibrated_risk_display: z.string(),
+  zone: z.string(),
+  top_factors: z.array(RiskFactorSchema),
+  top_factors_note: z.string(),
+  recommendation: z.string(),
+  applicable_rule_ids: z.array(z.string()),
+  rule_reasons: z.record(z.string(), z.string()).default({}),
+  supporting_rules: z.array(SupportingRuleSchema),
+  memo_text: z.string(),
+  memo_source: z.string(),
+  requires_second_review: z.boolean(),
+  pending_stage: z.string().nullable(),
+  allowed_actions: z.array(z.enum(HUMAN_ACTION_VALUES)),
+  first_review: FirstReviewSummarySchema.nullable().optional(),
+  validation_error: z.string().nullable().optional(),
+  advisory_notice: z.string(),
+});
+export type ReviewPacket = z.infer<typeof ReviewPacketSchema>;
+
+export const DecisionRequestSchema = z
+  .object({
+    action: z.enum(HUMAN_ACTION_VALUES),
+    reason: z.string().max(1000, "Decision reason must not exceed 1000 characters."),
+  })
+  .strict();
+export type DecisionResult = z.infer<typeof DecisionResultSchema>;
+
+export const AuditEventSchema = z.object({
+  seq: z.number().int(),
+  ts: z.string(),
+  actor: z.string(),
+  action: z.string(),
+  entity: z.string(),
+  entity_id: z.string(),
+  request_id: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  prev_hash: z.string(),
+  hash: z.string(),
+});
+export type AuditEvent = z.infer<typeof AuditEventSchema>;
+
+export const ApplicationAuditResponseSchema = z.object({
+  application_id: z.string(),
+  events: z.array(AuditEventSchema),
+});
+export type ApplicationAuditResponse = z.infer<typeof ApplicationAuditResponseSchema>;
+
+export const AuditVerifyResponseSchema = z.object({
+  valid: z.boolean(),
+  total_entries: z.number().int(),
+  broken_seq: z.number().int().nullable().optional(),
+  message: z.string(),
+});
+export type AuditVerifyResponse = z.infer<typeof AuditVerifyResponseSchema>;
 
 export type ParseResult<T> =
   | { ok: true; data: T }

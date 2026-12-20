@@ -198,6 +198,9 @@ describe("NewApplicationView validation, OpenAPI sync, Upload & Async Scoring Po
     let phase: "uploaded" | "scoring" | "pending_review" | "failed" = "uploaded";
 
     server.use(
+      http.get("*/api/bff/applications/APP-DETAIL01/audit", () =>
+        HttpResponse.json({ application_id: "APP-DETAIL01", events: [] })
+      ),
       http.get("*/api/bff/applications/APP-DETAIL01", () => {
         getCalls += 1;
         if (phase === "scoring") {
@@ -319,6 +322,9 @@ describe("NewApplicationView validation, OpenAPI sync, Upload & Async Scoring Po
 
   it("displays last_score_error when async scoring reverts to document_uploaded", async () => {
     server.use(
+      http.get("*/api/bff/applications/APP-DETAIL01/audit", () =>
+        HttpResponse.json({ application_id: "APP-DETAIL01", events: [] })
+      ),
       http.get("*/api/bff/applications/APP-DETAIL01", () =>
         HttpResponse.json(
           makeDetailPayload({ status: "document_uploaded", last_score_error: "scoring_failed" })

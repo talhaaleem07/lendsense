@@ -170,3 +170,22 @@ sequenceDiagram
 
 - Rules are parsed once at application startup (`src/policy_docs.parse_rules`) and cached in memory (`AppServices`), requiring **zero database access** and keeping `public.policy_rules` strictly untouched.
 - `reports/openapi.json` has been regenerated (`python -m api.export_openapi`) to include `wait`, `ScoreAcceptedResponse`, `last_score_error`, enriched `ApplicationSummary`, and the `/policy/rules` schemas.
+
+---
+
+## 10. Day 22 API Changes (smallest additive set)
+
+### 10.1 Local dev launcher (`python -m api.dev`)
+
+`api/dev.py` loads the project `.env`, validates settings with the same startup validation as the app (`JWT_SECRET` ≥ 32 characters, backend/worker guards), and runs uvicorn on `127.0.0.1:8000` with one worker. With `DATABASE_URL` set it uses the Postgres repository and checkpointer. It prints only non-secret settings (backend names, demo mode, docs enabled) and exits non-zero with a clear message if `JWT_SECRET` is missing or short. Options: `--port`, `--check` (validate and print the summary without starting uvicorn). Test: `test_day22_dev_launcher_validation_and_no_secrets_printed`.
+
+### 10.2 Review packet fields (`ScoreResult`, `ReviewPacket`)
+
+The Review tab needed one row per check with a status and rule IDs, and a reason per applied rule. Neither was in the packet in a renderable, injection-safe form, so two **optional, backward-compatible** fields were added:
+
+| Field | Type | Content |
+|---|---|---|
+| `verification_checks` | `list[VerificationCheckItem]` or null | One item per document/eligibility check (check name, status pass/attention/blocking, severity label, safe detail text, rule IDs). For injection quarantine the detail is always "Document contained instruction-like text and was quarantined."; no raw or injected document text is included. |
+| `rule_reasons` | `dict[str, str]` or null | The agent's deterministic reason per applied rule ID (sanitized). |
+
+Both are derived from the graph output already persisted; the risk probability fields are untouched. `reports/openapi.json` and `web/src/lib/api-types.generated.ts` were regenerated. Test: `test_day22_review_packet_verification_checks_and_rule_reasons`. Authentication, roles, rate limits and the audit log are unchanged (`api/security.py` was not modified).

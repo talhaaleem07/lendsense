@@ -3472,6 +3472,13 @@
             "type": "array",
             "title": "Flags"
           },
+          "verification_checks": {
+            "items": {
+              "$ref": "#/components/schemas/VerificationCheckItem"
+            },
+            "type": "array",
+            "title": "Verification Checks"
+          },
           "declared_monthly_income": {
             "type": "integer",
             "title": "Declared Monthly Income"
@@ -3538,6 +3545,13 @@
             },
             "type": "array",
             "title": "Applicable Rule Ids"
+          },
+          "rule_reasons": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Rule Reasons"
           },
           "supporting_rules": {
             "items": {
@@ -3714,6 +3728,13 @@
             "type": "array",
             "title": "Flags"
           },
+          "verification_checks": {
+            "items": {
+              "$ref": "#/components/schemas/VerificationCheckItem"
+            },
+            "type": "array",
+            "title": "Verification Checks"
+          },
           "verified_net_salary": {
             "anyOf": [
               {
@@ -3776,6 +3797,13 @@
             },
             "type": "array",
             "title": "Applicable Rule Ids"
+          },
+          "rule_reasons": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Rule Reasons"
           },
           "supporting_rules": {
             "items": {
@@ -3893,6 +3921,124 @@
         ],
         "title": "SupportingRule",
         "description": "Advisory policy rule snippet retrieved via hybrid RAG."
+      },
+      "VerificationCheckItem": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "document",
+              "eligibility"
+            ],
+            "title": "Category"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "attention",
+              "blocking",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "rule_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rule Ids"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Severity"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "months_old": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Months Old"
+          },
+          "diff_pkr": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diff Pkr"
+          },
+          "diff_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diff Pct"
+          },
+          "similarity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Similarity"
+          },
+          "dbr_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dbr Pct"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "category",
+          "label",
+          "status",
+          "detail"
+        ],
+        "title": "VerificationCheckItem",
+        "description": "Sanitized document verification or eligibility check row (zero raw slip content)."
       }
     },
     "securitySchemes": {

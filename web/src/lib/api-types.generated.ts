@@ -720,6 +720,8 @@ export interface components {
             status: "received" | "document_uploaded" | "scoring" | "pending_review" | "awaiting_second_review" | "decided" | "documents_requested" | "escalated";
             /** Flags */
             flags: components["schemas"]["FlagSummary"][];
+            /** Verification Checks */
+            verification_checks?: components["schemas"]["VerificationCheckItem"][];
             /** Declared Monthly Income */
             declared_monthly_income: number;
             /** Verified Net Salary */
@@ -740,6 +742,10 @@ export interface components {
             recommendation: string;
             /** Applicable Rule Ids */
             applicable_rule_ids: string[];
+            /** Rule Reasons */
+            rule_reasons?: {
+                [key: string]: string;
+            };
             /** Supporting Rules */
             supporting_rules: components["schemas"]["SupportingRule"][];
             /** Memo Text */
@@ -803,6 +809,8 @@ export interface components {
             document_sha256: string;
             /** Flags */
             flags: components["schemas"]["FlagSummary"][];
+            /** Verification Checks */
+            verification_checks?: components["schemas"]["VerificationCheckItem"][];
             /** Verified Net Salary */
             verified_net_salary: number | null;
             /** Raw Probability */
@@ -821,6 +829,10 @@ export interface components {
             recommendation: string;
             /** Applicable Rule Ids */
             applicable_rule_ids: string[];
+            /** Rule Reasons */
+            rule_reasons?: {
+                [key: string]: string;
+            };
             /** Supporting Rules */
             supporting_rules: components["schemas"]["SupportingRule"][];
             /** Memo Text */
@@ -857,6 +869,42 @@ export interface components {
             score: number;
             /** Snippet */
             snippet: string;
+        };
+        /**
+         * VerificationCheckItem
+         * @description Sanitized document verification or eligibility check row (zero raw slip content).
+         */
+        VerificationCheckItem: {
+            /** Key */
+            key: string;
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "document" | "eligibility";
+            /** Label */
+            label: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pass" | "attention" | "blocking" | "unavailable";
+            /** Rule Ids */
+            rule_ids?: string[];
+            /** Severity */
+            severity?: string | null;
+            /** Detail */
+            detail: string;
+            /** Months Old */
+            months_old?: number | null;
+            /** Diff Pkr */
+            diff_pkr?: number | null;
+            /** Diff Pct */
+            diff_pct?: number | null;
+            /** Similarity */
+            similarity?: number | null;
+            /** Dbr Pct */
+            dbr_pct?: number | null;
         };
     };
     responses: never;

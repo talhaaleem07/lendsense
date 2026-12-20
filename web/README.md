@@ -46,6 +46,7 @@ Dependencies are exact-pinned in `package.json` and `package-lock.json` (`next`,
 | Typecheck | `npm run typecheck` | Runs `tsc --noEmit` in strict mode |
 | Offline unit/UI tests | `npm test` | Runs Vitest + Testing Library + MSW + axe-core (`vitest run`) |
 | Security audit | `npm audit` | Checks npm dependency tree vulnerabilities |
+| Browser E2E (Day 22) | `npm run e2e` | Playwright (Chromium) against the real stack on a temporary schema (see below) |
 
 ---
 
@@ -58,7 +59,41 @@ Dependencies are exact-pinned in `package.json` and `package-lock.json` (`next`,
 
 ---
 
-## Day 21 vs. Day 22 Scope
+## Local Run (Two Terminals)
 
-- **Implemented (Day 21):** `/login`, `/applications` (list, filter, pagination, scoring auto-refresh), `/applications/new` (Zod/OpenAPI-synced form + 6 fictional samples with byte-identical PDF downloads), `/applications/[id]` Summary & Document/Async Scoring tabs (`wait=false` -> `202` -> 2s visibility-aware polling + error recovery), and `ServerWaking` cold-start UX.
-- **Coming in Day 22:** Full `/applications/[id]` Review tab (SHAP factors, policy citations, advisory memo, decision submission), Audit timeline tab, `/admin` audit-chain verification page, and browser Playwright E2E suite.
+1. **Terminal 1 — API** (repo root, uses the root `.env`; requires `JWT_SECRET` of at least 32 characters):
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m api.dev           # 127.0.0.1:8000, single worker
+   .\.venv\Scripts\python.exe -m api.dev --check   # validate settings only, then exit
+   ```
+
+   The launcher loads `.env`, validates settings exactly like the app, uses the Postgres repository/checkpointer when `DATABASE_URL` is set, and prints only non-secret settings (backend names, demo mode, docs enabled). It exits with a clear message if `JWT_SECRET` is missing or too short.
+
+2. **Terminal 2 — web** (`web/.env.local` contains `API_BASE_URL=http://127.0.0.1:8000`):
+
+   ```powershell
+   cd web
+   npm run dev        # http://127.0.0.1:3000
+   ```
+
+3. **Logging in:** use an officer account you created with the CLI (`python -m api.manage create-officer --username <name> --role officer|senior_officer|admin`; the password is prompted via `getpass`). Officers and senior officers land on `/applications`; admins land on `/admin`.
+
+---
+
+## Browser E2E (`npm run e2e`)
+
+`scripts/e2e.mjs` runs `scripts/e2e_stack.py` with the repo `.venv`. The harness:
+
+1. Stops immediately (before touching the database) if the Playwright Chromium browser is missing (`npx playwright install chromium`).
+2. Creates a temporary schema `test_<uuid>`, runs migrations, and creates temporary officers (officer, officer2, senior1, senior2, admin, plus a throwaway lockout account) with random passwords that are never printed or written to disk; Playwright receives them only through child-process environment variables.
+3. Starts the API (single worker, Postgres repository + checkpointer, `DEMO_MODE=true`, `DOCS_ENABLED=false`) and the production web build, waits for both, runs `e2e/e1..e4*.spec.ts`, then always stops both processes and drops the schema.
+
+Traces are disabled (a trace's action log would contain the typed password); videos/screenshots are kept only on failure under the git-ignored `test-results/`. Screenshots for the report are written to `../reports/ui/` with the password field masked.
+
+---
+
+## Scope
+
+- **Day 21:** `/login`, `/applications` (list, filter, pagination, scoring auto-refresh), `/applications/new` (Zod/OpenAPI-synced form + 6 fictional samples with byte-identical PDF downloads), `/applications/[id]` Summary & Document/Async Scoring tabs (`wait=false` -> `202` -> 2s visibility-aware polling + error recovery), and `ServerWaking` cold-start UX.
+- **Day 22:** Review tab (recommendation, risk bar, verification table, top-5 factors, policy citations with rule dialog, memo, decision panel with the four-eyes flow), Audit timeline tab (also feeds the Summary timeline and Document version history), `/admin` audit-chain verification, print stylesheet for the Review tab, and the Playwright E2E harness and specs.

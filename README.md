@@ -58,6 +58,8 @@ An AI-assisted loan underwriting prototype that verifies applicant documents, pr
 
 - **Day 21:** Built Part 1 of the Next.js 16 officer portal & BFF (`web/`, `reports/ui_design.md`, `web/README.md`) alongside small API additions A1–A3 (`POST /applications/{id}/score?wait=false` async `202` + stale-claim recovery, enriched `GET /applications` list summaries, cached `GET /policy/rules`, updated `reports/openapi.json` & `reports/api_design.md`): JWT stored solely in `HttpOnly; SameSite=Strict` cookie (`lendsense_session`) behind allow-listed BFF proxy routes, CSRF headers, per-request CSP nonces (`web/src/proxy.ts`), `ServerWaking` cold-start recovery, `/login`, `/applications`, OpenAPI-synced `/applications/new` (`6` demo presets + slips), and `/applications/[id]` PDF upload + 2s visibility-aware scoring polling (`23/23` Vitest UI/BFF/a11y tests, `188` offline + `4` Postgres Python tests, and `16/16` live BFF checks on temp schema passing).
 
+- **Day 22:** Completed Part 2 of the Next.js officer portal (`Review` tab with SVG risk bar, verification table, top-5 factor bars, separated policy citations + lazy `RuleDetailDialog`, plain-text memo, four-eyes `DecisionPanel`, `Audit` timeline tab, `/admin` audit-chain verification, print CSS), added `python -m api.dev` + additive `verification_checks`/`rule_reasons` (`reports/openapi.json`), authored `web/e2e/e1..e4*.spec.ts` (`@playwright/test@1.66.1`, Chromium download blocked by CDN), and verified `32/32` Vitest tests (`6` `axe-core` suites), full Python offline/DB suites, and real-stack E1–E4 BFF flows on a temporary Neon schema (`reports/e2e_report.md`).
+
 ## Known Limitations
 
 - Clean digital synthetic salary-slip PDFs (`100` Day 13 slips) represent an upper bound for extraction (`100.00%`); scanned documents, noisy OCR, tilted phone photos, and handwritten slips remain untested.
@@ -103,12 +105,24 @@ Note: Frozen Day 14 extraction (`models/.extraction_eval_done`), Day 16 official
 # 2. Create an officer account interactively (prompts password cleanly via getpass)
 .\.venv\Scripts\python.exe -m api.manage create-officer --username officer1 --role officer
 
-# 3. Start the API server (--workers 1 required for sqlite; optional for postgres single-instance dev)
-.\.venv\Scripts\python.exe -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --workers 1
+# 3. Start the API server (--workers 1 required for sqlite; recommended two-terminal dev launcher)
+.\.venv\Scripts\python.exe -m api.dev
 
-# 4. Run live temporary-schema smoke test or export OpenAPI JSON
+# 4. In a second terminal, start the Next.js officer web UI (web/.env.local: API_BASE_URL=http://127.0.0.1:8000)
+# cd web ; npm run dev   # -> http://127.0.0.1:3000 (log in using an officer created in step 2)
+
+# 5. Run live temporary-schema smoke test or export OpenAPI JSON
 .\.venv\Scripts\python.exe -m api.smoke
 .\.venv\Scripts\python.exe -m api.export_openapi
 ```
 
-See [reports/db_schema.md](reports/db_schema.md), [reports/security_design.md](reports/security_design.md), [reports/api_design.md](reports/api_design.md), and [reports/api_smoke_day20.md](reports/api_smoke_day20.md) for schema contracts, threat model, role matrix, and live measurements.
+See [reports/db_schema.md](reports/db_schema.md), [reports/security_design.md](reports/security_design.md), [reports/api_design.md](reports/api_design.md), [reports/ui_design.md](reports/ui_design.md), [reports/e2e_report.md](reports/e2e_report.md), and [web/README.md](web/README.md) for schema contracts, threat model, role matrix, UI design, and two-terminal instructions.
+
+## Screenshots
+
+Playwright Chromium (`npx playwright install chromium`) could not be downloaded in this environment due to CDN timeouts/DNS failures (`storage.googleapis.com` / `cdn.playwright.dev`), so `reports/ui/*.png` have not been generated yet. Once Chromium installs and `cd web && npm run e2e` completes, the 14 screenshots (including these 4 highlights) are saved under `reports/ui/`:
+
+- `reports/ui/01_login.png` — Officer login screen (password input masked)
+- `reports/ui/05_review_risk_and_factors.png` — Review tab: calibrated risk gauge (`13.2%` / `29.0%` thresholds) and top-5 factor bars
+- `reports/ui/08_memo_and_decision.png` — Advisory memo draft and officer decision panel
+- `reports/ui/11_audit_timeline.png` — Application tamper-evident audit timeline

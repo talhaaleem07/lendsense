@@ -20,7 +20,7 @@ function AppFooter({ initialHealth }: { initialHealth: HealthResponse | null }) 
   const activeHealth = health ?? initialHealth;
 
   return (
-    <footer className="border-t border-slate-200 bg-white py-4 text-xs text-slate-600">
+    <footer className="border-t border-slate-200 bg-white py-4 text-xs text-slate-600 no-print">
       <div className="mx-auto flex max-w-7xl flex-col gap-1 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <p>LendSense Underwriting Console — Day 21 Officer Portal</p>
         <p className="tabular-nums">
@@ -97,7 +97,7 @@ export function AppShell({
 
   return (
     <div className="flex min-h-screen flex-col">
-      <header className="border-b border-slate-200 bg-white">
+      <header className="border-b border-slate-200 bg-white no-print">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex flex-wrap items-center gap-4">
             <Link

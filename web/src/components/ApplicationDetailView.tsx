@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import {
   useCallback,
   useEffect,
@@ -10,6 +11,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   ArrowRight,
@@ -24,6 +26,7 @@ import { clsx } from "clsx";
 import { bffRequest, BffClientError, isServerUnavailableError } from "@/lib/client-api";
 import { isUnderwriterRole, MAX_UPLOAD_BYTES } from "@/lib/constants";
 import {
+  formatAuditEventSentence,
   formatBytes,
   formatKarachiDateTime,
   formatPkr,
@@ -31,10 +34,12 @@ import {
   formatScoreErrorCode,
 } from "@/lib/format";
 import {
+  ApplicationAuditResponseSchema,
   ApplicationDetailSchema,
   DocumentMetadataSchema,
   ScoreEndpointResponseSchema,
   type ApplicationDetail,
+  type AuditEvent,
 } from "@/lib/schemas";
 import { RateLimitCountdown, useRateLimitCountdown } from "@/components/RateLimitCountdown";
 import { useServerStatus } from "@/components/ServerWaking";
@@ -44,25 +49,45 @@ import {
   Card,
   Skeleton,
   StatusBadge,
-  ZoneBadge,
 } from "@/components/ui/DataDisplay";
 import { Tabs, useToast, type TabDefinition } from "@/components/ui/Interactive";
+
+const LazyReviewTabPanel = dynamic(() => import("@/components/ReviewTabPanel"), {
+  loading: () => (
+    <div className="space-y-4">
+      <Skeleton className="h-14 w-full" />
+      <Skeleton className="h-44 w-full" />
+    </div>
+  ),
+});
+
+const LazyAuditTabPanel = dynamic(() => import("@/components/AuditTabPanel"), {
+  loading: () => (
+    <div className="space-y-3">
+      <Skeleton className="h-14 w-full" />
+      <Skeleton className="h-14 w-full" />
+    </div>
+  ),
+});
 
 const TERMINAL_STATUSES = new Set(["decided", "escalated"]);
 
 export function ApplicationDetailView({
   applicationId,
+  officerId = "",
   officerRole,
   initialTab = "summary",
   pollIntervalMs = 2000,
   maxPollDurationMs = 180_000,
 }: {
   applicationId: string;
+  officerId?: string;
   officerRole: string;
   initialTab?: string;
   pollIntervalMs?: number;
   maxPollDurationMs?: number;
 }) {
+  const router = useRouter();
   const { pushToast } = useToast();
   const { triggerWaking, markReady } = useServerStatus();
 
@@ -70,6 +95,10 @@ export function ApplicationDetailView({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
+
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState(initialTab);
   const [draggingOver, setDraggingOver] = useState(false);
@@ -84,7 +113,44 @@ export function ApplicationDetailView({
   const mountedRef = useRef(true);
   const scoringStartedAtRef = useRef<number | null>(null);
 
+  const detailStatusRef = useRef<string | null>(null);
   useRateLimitCountdown(rateLimitSeconds, setRateLimitSeconds);
+
+  const underwriterVisible = isUnderwriterRole(officerRole);
+
+  const fetchAuditEvents = useCallback(async () => {
+    if (!underwriterVisible) return;
+    setAuditLoading(true);
+    setAuditError(null);
+    try {
+      const res = await bffRequest(
+        `/api/bff/applications/${encodeURIComponent(applicationId)}/audit`,
+        {
+          method: "GET",
+          schema: ApplicationAuditResponseSchema,
+          contextCode: "application_audit_timeline",
+        }
+      );
+      if (mountedRef.current) {
+        setAuditEvents(res.data.events);
+      }
+    } catch (err: unknown) {
+      if (!mountedRef.current) return;
+      if (err instanceof BffClientError) {
+        if (err.status === 429) {
+          setRateLimitSeconds(err.retryAfterSeconds ?? 30);
+        } else {
+          setAuditError(err.message);
+        }
+      } else {
+        setAuditError("Unable to load audit timeline.");
+      }
+    } finally {
+      if (mountedRef.current) {
+        setAuditLoading(false);
+      }
+    }
+  }, [applicationId, underwriterVisible]);
 
   const fetchDetail = useCallback(
     async (opts: { background?: boolean } = {}) => {
@@ -111,6 +177,10 @@ export function ApplicationDetailView({
           scoringStartedAtRef.current = null;
           setPollTimedOut(false);
         }
+        if (res.data.status !== "scoring" && detailStatusRef.current === "scoring") {
+          void fetchAuditEvents();
+        }
+        detailStatusRef.current = res.data.status;
         return res.data;
       } catch (err: unknown) {
         if (!mountedRef.current) return null;
@@ -135,7 +205,7 @@ export function ApplicationDetailView({
         }
       }
     },
-    [applicationId, markReady, triggerWaking]
+    [applicationId, fetchAuditEvents, markReady, triggerWaking]
   );
 
   useEffect(() => {
@@ -144,13 +214,16 @@ export function ApplicationDetailView({
     void Promise.resolve().then(() => {
       if (active && mountedRef.current) {
         void fetchDetail();
+        if (underwriterVisible) {
+          void fetchAuditEvents();
+        }
       }
     });
     return () => {
       active = false;
       mountedRef.current = false;
     };
-  }, [fetchDetail]);
+  }, [fetchDetail, fetchAuditEvents, underwriterVisible]);
 
   const isScoring = detail?.status === "scoring";
 
@@ -234,7 +307,7 @@ export function ApplicationDetailView({
         }
       );
       pushToast(`Uploaded ${res.data.original_filename} (v${res.data.version})`, "success");
-      await fetchDetail({ background: true });
+      await Promise.all([fetchDetail({ background: true }), fetchAuditEvents()]);
     } catch (err: unknown) {
       if (err instanceof BffClientError) {
         if (err.status === 429) {
@@ -311,7 +384,7 @@ export function ApplicationDetailView({
         pushToast("Assistant scoring queued.", "info");
       } else {
         pushToast("Loaded cached scoring result.", "success");
-        await fetchDetail({ background: true });
+        await Promise.all([fetchDetail({ background: true }), fetchAuditEvents()]);
       }
     } catch (err: unknown) {
       if (err instanceof BffClientError) {
@@ -395,7 +468,15 @@ export function ApplicationDetailView({
       ? detail.declared_monthly_income - detail.latest_score.verified_net_salary
       : null;
 
-  const underwriterVisible = isUnderwriterRole(officerRole);
+  const documentVersionHistory = auditEvents
+    .filter((ev) => ev.action === "document_uploaded")
+    .slice()
+    .reverse();
+
+  const handleDecisionRecorded = async () => {
+    await Promise.all([fetchDetail({ background: true }), fetchAuditEvents()]);
+    router.refresh();
+  };
 
   const summaryTabContent = (
     <div className="space-y-5">
@@ -470,61 +551,77 @@ export function ApplicationDetailView({
             </div>
 
             <ol className="space-y-2.5 text-sm">
-              <li className="flex items-start gap-2.5">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
-                <div>
-                  <p className="font-medium text-slate-900">Application received</p>
-                  <p className="text-xs tabular-nums text-slate-600">
-                    {formatKarachiDateTime(detail.created_at)}
-                  </p>
-                </div>
-              </li>
+              {auditEvents.length > 0 ? (
+                auditEvents.map((ev) => (
+                  <li key={ev.seq} className="flex items-start gap-2.5">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                    <div>
+                      <p className="font-medium text-slate-900">{formatAuditEventSentence(ev)}</p>
+                      <p className="text-xs tabular-nums text-slate-600">
+                        {formatKarachiDateTime(ev.ts)} • {ev.actor}
+                      </p>
+                    </div>
+                  </li>
+                ))
+              ) : (
+                <>
+                  <li className="flex items-start gap-2.5">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                    <div>
+                      <p className="font-medium text-slate-900">Application received</p>
+                      <p className="text-xs tabular-nums text-slate-600">
+                        {formatKarachiDateTime(detail.created_at)}
+                      </p>
+                    </div>
+                  </li>
 
-              <li className="flex items-start gap-2.5">
-                {detail.latest_document ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
-                ) : (
-                  <Clock className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
-                )}
-                <div>
-                  <p className="font-medium text-slate-900">
-                    {detail.latest_document
-                      ? `Document v${detail.latest_document.version} uploaded (${detail.latest_document.original_filename})`
-                      : "Awaiting salary slip upload"}
-                  </p>
-                  {detail.latest_document && (
-                    <p className="text-xs tabular-nums text-slate-600">
-                      {formatKarachiDateTime(detail.latest_document.uploaded_at)}
-                    </p>
-                  )}
-                </div>
-              </li>
+                  <li className="flex items-start gap-2.5">
+                    {detail.latest_document ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                    ) : (
+                      <Clock className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+                    )}
+                    <div>
+                      <p className="font-medium text-slate-900">
+                        {detail.latest_document
+                          ? `Document v${detail.latest_document.version} uploaded (${detail.latest_document.original_filename})`
+                          : "Awaiting salary slip upload"}
+                      </p>
+                      {detail.latest_document && (
+                        <p className="text-xs tabular-nums text-slate-600">
+                          {formatKarachiDateTime(detail.latest_document.uploaded_at)}
+                        </p>
+                      )}
+                    </div>
+                  </li>
 
-              <li className="flex items-start gap-2.5">
-                {detail.latest_score ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
-                ) : detail.last_score_error ? (
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
-                ) : (
-                  <Clock className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
-                )}
-                <div>
-                  <p className="font-medium text-slate-900">
-                    {detail.latest_score
-                      ? `Scored (${detail.latest_score.calibrated_risk_display} • ${formatRecommendation(detail.latest_score.recommendation)})`
-                      : detail.status === "scoring"
-                      ? "Assistant scoring running..."
-                      : detail.last_score_error
-                      ? formatScoreErrorCode(detail.last_score_error)
-                      : "Awaiting assistant scoring"}
-                  </p>
-                  {detail.latest_score && (
-                    <p className="text-xs tabular-nums text-slate-600">
-                      {formatKarachiDateTime(detail.latest_score.scored_at)}
-                    </p>
-                  )}
-                </div>
-              </li>
+                  <li className="flex items-start gap-2.5">
+                    {detail.latest_score ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                    ) : detail.last_score_error ? (
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+                    ) : (
+                      <Clock className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+                    )}
+                    <div>
+                      <p className="font-medium text-slate-900">
+                        {detail.latest_score
+                          ? `Scored (${detail.latest_score.calibrated_risk_display} • ${formatRecommendation(detail.latest_score.recommendation)})`
+                          : detail.status === "scoring"
+                          ? "Assistant scoring running..."
+                          : detail.last_score_error
+                          ? formatScoreErrorCode(detail.last_score_error)
+                          : "Awaiting assistant scoring"}
+                      </p>
+                      {detail.latest_score && (
+                        <p className="text-xs tabular-nums text-slate-600">
+                          {formatKarachiDateTime(detail.latest_score.scored_at)}
+                        </p>
+                      )}
+                    </div>
+                  </li>
+                </>
+              )}
             </ol>
           </div>
         </Card>
@@ -663,6 +760,41 @@ export function ApplicationDetailView({
               </dl>
             </div>
           )}
+
+          {documentVersionHistory.length > 0 && (
+            <div className="rounded-md border border-slate-200 bg-white p-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                Document Version History
+              </h3>
+              <ul className="mt-2.5 divide-y divide-slate-200 text-xs">
+                {documentVersionHistory.map((ev) => {
+                  const p = ev.payload ?? {};
+                  const ver = typeof p.version === "number" ? p.version : null;
+                  const sz = typeof p.size_bytes === "number" ? formatBytes(p.size_bytes) : "—";
+                  const pg = typeof p.page_count === "number" ? `${p.page_count} pg` : "—";
+                  const sha = typeof p.sha256 === "string" ? `${p.sha256.slice(0, 12)}...` : "—";
+                  const isLatest = ver !== null && detail.latest_document?.version === ver;
+                  return (
+                    <li key={ev.seq} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-900">
+                          Version {ver ?? "?"}
+                        </span>
+                        {isLatest && <Badge tone="info">Current</Badge>}
+                        <span className="tabular-nums text-slate-600">
+                          {sz} • {pg}
+                        </span>
+                        <span className="font-mono text-slate-500">{sha}</span>
+                      </div>
+                      <span className="tabular-nums text-slate-500">
+                        {formatKarachiDateTime(ev.ts)} • {ev.actor}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
         </div>
       </Card>
 
@@ -784,48 +916,34 @@ export function ApplicationDetailView({
             id: "review",
             label: "Review",
             content: (
-              <Card
-                title="Underwriting Review — Coming in Day 22"
-                description="Full SHAP factors, policy citations, narrative memo, and human decision submission arrive in Day 22."
-              >
-                {detail.latest_score ? (
-                  <div className="flex flex-wrap items-center gap-4 rounded-md border border-slate-200 bg-slate-50 p-4 text-sm">
-                    <div>
-                      <span className="text-xs text-slate-500">Recommendation</span>
-                      <p className="font-semibold text-slate-900">
-                        {formatRecommendation(detail.latest_score.recommendation)}
-                      </p>
-                    </div>
-                    <div>
-                      <span className="text-xs text-slate-500">Calibrated Risk</span>
-                      <p className="font-semibold tabular-nums text-slate-900">
-                        {detail.latest_score.calibrated_risk_display}
-                      </p>
-                    </div>
-                    <div>
-                      <span className="block text-xs text-slate-500">Risk Zone</span>
-                      <div className="mt-0.5">
-                        <ZoneBadge zone={detail.latest_score.zone} />
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-sm text-slate-600">
-                    Upload a synthetic salary slip and run the assistant on the Document tab first.
-                  </p>
-                )}
-              </Card>
+              <LazyReviewTabPanel
+                applicationId={applicationId}
+                appStatus={detail.status}
+                latestDecision={detail.latest_decision}
+                officerId={officerId}
+                officerRole={officerRole}
+                rateLimitSeconds={rateLimitSeconds}
+                onRateLimit={setRateLimitSeconds}
+                onServerWaking={triggerWaking}
+                onGoToDocumentTab={() => setActiveTab("document")}
+                onDecisionRecorded={handleDecisionRecorded}
+              />
             ),
           },
           {
             id: "audit",
             label: "Audit",
+            badge: auditEvents.length > 0 ? String(auditEvents.length) : undefined,
             content: (
-              <Card title="Audit Timeline — Coming in Day 22">
-                <p className="text-sm text-slate-600">
-                  Tamper-evident application audit trail inspection will be enabled in Day 22.
-                </p>
-              </Card>
+              <LazyAuditTabPanel
+                applicationId={applicationId}
+                externalEvents={auditEvents}
+                externalLoading={auditLoading}
+                externalError={auditError}
+                onReload={fetchAuditEvents}
+                onRateLimit={setRateLimitSeconds}
+                onServerWaking={triggerWaking}
+              />
             ),
           },
         ]
@@ -851,8 +969,14 @@ export function ApplicationDetailView({
             {detail.loan_term_months} mo)
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" onClick={() => void fetchDetail({ background: true })}>
+        <div className="flex flex-wrap items-center gap-2 no-print">
+          <Button
+            variant="secondary"
+            onClick={() => {
+              void fetchDetail({ background: true });
+              if (underwriterVisible) void fetchAuditEvents();
+            }}
+          >
             <RefreshCw className="h-4 w-4" aria-hidden="true" />
             <span>Refresh</span>
           </Button>

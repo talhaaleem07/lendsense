@@ -247,6 +247,23 @@ class FlagSummary(StrictSchema):
     summary: str
 
 
+class VerificationCheckItem(StrictSchema):
+    """Sanitized document verification or eligibility check row (zero raw slip content)."""
+
+    key: str
+    category: Literal["document", "eligibility"]
+    label: str
+    status: Literal["pass", "attention", "blocking", "unavailable"]
+    rule_ids: list[str] = Field(default_factory=list)
+    severity: str | None = None
+    detail: str
+    months_old: int | None = None
+    diff_pkr: int | None = None
+    diff_pct: float | None = None
+    similarity: float | None = None
+    dbr_pct: float | None = None
+
+
 class RiskFactor(StrictSchema):
     """Single top-5 TreeSHAP log-odds association (never a causal claim)."""
 
@@ -274,6 +291,7 @@ class ScoreResult(StrictSchema):
     document_version: int
     document_sha256: str
     flags: list[FlagSummary]
+    verification_checks: list[VerificationCheckItem] = Field(default_factory=list)
     verified_net_salary: int | None
     raw_probability: float | None = None
     calibrated_probability: float | None
@@ -283,6 +301,7 @@ class ScoreResult(StrictSchema):
     top_factors_note: str
     recommendation: str
     applicable_rule_ids: list[str]
+    rule_reasons: dict[str, str] = Field(default_factory=dict)
     supporting_rules: list[SupportingRule]
     memo_text: str
     memo_source: str
@@ -311,6 +330,7 @@ class ReviewPacket(StrictSchema):
     application_id: str
     status: ApplicationStatus
     flags: list[FlagSummary]
+    verification_checks: list[VerificationCheckItem] = Field(default_factory=list)
     declared_monthly_income: int
     verified_net_salary: int | None
     raw_probability: float | None = None
@@ -321,6 +341,7 @@ class ReviewPacket(StrictSchema):
     top_factors_note: str
     recommendation: str
     applicable_rule_ids: list[str]
+    rule_reasons: dict[str, str] = Field(default_factory=dict)
     supporting_rules: list[SupportingRule]
     memo_text: str
     memo_source: str

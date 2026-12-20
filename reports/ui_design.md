@@ -116,3 +116,90 @@ sequenceDiagram
 - **Rate limiting & push:** Rate limiting (`slow-sliding-window`) and `scoring_semaphore` remain per-process in FastAPI; async progress uses HTTP `2s` polling rather than SSE or WebSockets.
 - **Client bundle footprint:** Combining Next.js 16 / React 19 shared chunks (`130.4 kB` gzipped), Next legacy polyfills (`38.7 kB` gzipped), and client-side Zod validation (`37.6 kB` gzipped) places interactive route First Load JS at `225.0–233.1 kB` gzipped when counting `polyfillFiles` (`186.3–194.4 kB` excl. polyfills), slightly above the `200 kB` target.
 - **Validation scope:** Demo data and synthetic documents only; not intended for production lending.
+
+---
+
+## 8. Day 22 — Part 2: Review, Decision, Audit, Admin, E2E
+
+### 8.1 Final Route Map & Role Visibility
+
+The API stays the authority for every permission (`403`/`422 decision_refused`); the UI only hides or explains.
+
+| Route / Tab | `officer` | `senior_officer` | `admin` | Unauthenticated |
+|---|---|---|---|---|
+| `/login` | Redirects `/applications` | Redirects `/applications` | Redirects `/admin` | Rendered |
+| `/applications`, `/applications/new` | Visible | Visible | Hidden from nav (`R-1.4`) | Redirects `/login?next=…` |
+| `/applications/[id]` → Summary | Visible | Visible | Visible | Redirects `/login?next=…` |
+| `/applications/[id]` → Document & Scoring | Visible | Visible | Hidden | — |
+| `/applications/[id]` → Review (incl. decision panel) | Visible; panel read-only with "This case needs a senior officer" on quarantine / escalation / second review | Visible; second review only for a *different* senior officer | Never rendered | — |
+| `/applications/[id]` → Audit | Visible | Visible | Hidden | — |
+| `/admin` | Redirected away | Redirected away | Visible (landing page) | Redirects `/login?next=/admin` |
+
+### 8.2 Review Packet Rendering Rules
+
+- Fetched through `GET /api/bff/applications/{id}/review` and validated with `ReviewPacketSchema` (zod); a schema mismatch shows a generic error and logs a code only.
+- States: not scored (link to the Document tab), scoring (reuses polling), ready, error (generic message + retry).
+- Sections, each with a heading/landmark: advisory banner; recommendation card (all five labels with plain-language explanations, second-review flag, governing rule IDs); risk panel; verification table (cards on narrow screens); top-5 factors; policy citations; memo; decision panel.
+- **Risk number:** `calibrated_risk_display` is rendered verbatim — never recomputed or re-rounded. The SVG bar (`role="img"` + text alternative) marks the 13.2 % and 29.0 % boundaries (from `GET /policy/rules`) and the applicant's marker; the zone is always printed as text. Captions: "The risk number comes only from the credit model" and the 205-input demo note.
+- **Injection quarantine:** the row shows only "Document contained instruction-like text and was quarantined." plus the rule IDs. The API's additive `verification_checks` already forces that detail string, so no document text ever reaches the browser.
+- **Factors:** signed CSS/SVG bars, direction text ("raises risk"/"lowers risk"), values exactly as returned, plus the associations-not-causes note.
+- **Citations:** "Rules applied (deterministic)" (with the reason from `rule_reasons`) and "Related rules retrieved (supporting evidence)" are separate groups. Each rule ID button opens a lazily loaded `RuleDetailDialog` (focus trap, Escape closes, focus returns to the trigger, in-memory cache).
+- **Memo:** plain text (`white-space: pre-wrap`), "AI draft"/"Template" badge from `memo_source`, Copy button, verification note, and a collapsible list of processing notes by code only.
+- No `dangerouslySetInnerHTML` anywhere; all API/LLM text is rendered as React text nodes.
+- **Print:** `@media print` hides navigation, banners' chrome, tab list and the decision panel (`no-print`).
+
+### 8.3 Decision Flow
+
+```mermaid
+flowchart TD
+    A["pending_review"] --> B{"Role may act?"}
+    B -- "admin" --> X["Panel hidden (R-1.4)"]
+    B -- "officer on quarantine / escalation" --> Y["Read-only: This case needs a senior officer"]
+    B -- "yes" --> C["Choose action + reason (counter, override hint)"]
+    C --> D["Confirmation dialog"]
+    D --> E["POST /api/bff/applications/{id}/decision"]
+    E -- "422 decision_refused / 403 / 409" --> F["Inline role=alert, form kept, focus moved"]
+    F --> C
+    E -- "401" --> L["/login?reason=expired&next=…"]
+    E -- "200" --> G{"status_after"}
+    G -- "awaiting_second_review" --> H["First-review summary shown"]
+    H --> I{"Same officer?"}
+    I -- "yes" --> J["Read-only: A different senior officer must give the second review"]
+    I -- "no, senior_officer" --> C
+    G -- "decided / documents_requested / escalated" --> K["Decision already recorded (status + audit id)"]
+```
+
+Double submits are prevented (button disabled while submitting); after success, list/detail caches are refreshed.
+
+### 8.4 Audit Event Mapping (whitelist)
+
+Built by `formatAuditEventSentence` in `src/lib/format.ts` from whitelisted fields only; arbitrary payload JSON is never rendered.
+
+| Event type | Sentence |
+|---|---|
+| `application_created` | Application submitted (amount over term). |
+| `document_uploaded` | Synthetic salary slip uploaded (version, size, pages). |
+| `score_run` | Underwriting assistant scored: calibrated risk (zone), recommendation. |
+| `score_failed` | Scoring run did not complete (error code). |
+| `score_stale_recovered` | Stale scoring lock recovered to document_uploaded (code). |
+| `decision_submitted` | Decision recorded: action -> status. |
+| `decision_refused` | Attempted decision (action) was refused (code). |
+| `second_review` | Four-eyes second review completed (first -> second officer): action -> status. |
+| any other type | Event "type" recorded at time. (type and time only) |
+
+Each entry also shows the Asia/Karachi time, actor id, sequence number and a short hash prefix, with a note that the log is append-only and hash-chained. The same events feed the Summary tab's status timeline and the Document tab's version history.
+
+### 8.5 Admin Page
+
+Explains what admins can do (manage accounts by CLI, verify the audit chain) and cannot do (decide cases, `R-1.4`). "Verify audit chain" calls `GET /api/bff/admin/audit/verify` and shows OK + entry count + check time, or the first broken sequence number with an explanation; `401`/`403`/`429` (countdown) are handled. No log contents are shown.
+
+### 8.6 Accessibility & Performance
+
+- axe-core checks (Vitest) cover Login, List, Detail shell, Review (ready and error), Audit and Admin: zero violations.
+- Dialog focus trap + focus return, `aria-live` for decision results and refusals, text + icon status (never colour alone), reduced motion respected, cards instead of wide tables below `md`, decision panel never inside a horizontal scroller.
+- `ReviewTabPanel`, `AuditTabPanel` and `RuleDetailDialog` are lazy-loaded with `next/dynamic`.
+- Bundle measurement method: gzip of the JS files listed per route in `.next/server/app/**/_client-reference-manifest.js` (`entryJSFiles`), plus the shared `rootMainFiles` and `polyfillFiles` from `.next/build-manifest.json`. Numbers are recorded in `reports/results.md` (Day 22). Every route's own JS is well under 200 kB gz.
+
+### 8.7 E2E
+
+Playwright specs `web/e2e/e1..e4*.spec.ts` and harness `web/scripts/e2e.mjs` → `web/scripts/e2e_stack.py` (temporary `test_<uuid>` schema, temporary officers, guaranteed cleanup). See `reports/e2e_report.md` for status: the Chromium download failed on this machine, so the browser run and screenshots are pending; the same E1–E4 flows were verified through the BFF with an HTTP client.

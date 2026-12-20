@@ -19,10 +19,12 @@ export default async function ApplicationDetailPage({
 
   const [{ id }, query] = await Promise.all([params, searchParams]);
   const officerRole = session.state === "authenticated" ? session.officer.role : "officer";
+  const officerId = session.state === "authenticated" ? session.officer.officer_id : "";
 
   return (
     <ApplicationDetailView
       applicationId={id}
+      officerId={officerId}
       officerRole={officerRole}
       initialTab={query.tab ?? "summary"}
     />

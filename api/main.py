@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse
 from langgraph.types import Command
 from pypdf import PdfReader
 
-from agent.nodes import VALID_HUMAN_ACTIONS
+from agent.nodes import VALID_HUMAN_ACTIONS, find_rules_by_tags
 from agent.params import DEFAULT_APPLICATION_DATE
 from api import API_VERSION
 from api.audit import hash_client_ip, verify_audit_chain
@@ -92,6 +92,7 @@ from api.schemas import (
     ScoreAcceptedResponse,
     ScoreResult,
     SupportingRule,
+    VerificationCheckItem,
     sanitize_string,
 )
 from api.security import (
@@ -294,6 +295,273 @@ def _app_to_summary(
     )
 
 
+_ELIGIBILITY_LABELS: dict[str, str] = {
+    "minimum_tenure": "Minimum employment tenure",
+    "minimum_net_salary": "Minimum verified net salary",
+    "loan_amount_and_term_limits": "Loan amount & term limits",
+    "debt_burden_ratio": "Debt-burden ratio (DBR)",
+    "bureau_delinquency_and_refusals": "Bureau delinquency & prior refusals",
+}
+
+
+def _build_verification_checks(
+    *,
+    verification: dict[str, Any],
+    declared_income: int,
+    policy_rules: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build sanitized document and eligibility check rows (zero raw slip text)."""
+    per_check = verification.get("per_check") or {}
+    flags = verification.get("flags") or []
+    flag_by_name = {str(f.get("flag", "")): f for f in flags if isinstance(f, dict)}
+    verified_net = verification.get("verified_net_salary")
+    rows: list[dict[str, Any]] = []
+
+    def _flag_rules(flag_name: str, tags: set[str], *, exclude_tags: set[str] = frozenset()) -> list[str]:
+        flg = flag_by_name.get(flag_name)
+        if flg and flg.get("rule_ids"):
+            return [str(r) for r in flg["rule_ids"]]
+        return find_rules_by_tags(policy_rules, tags, exclude_tags=exclude_tags)
+
+    # 1. Prompt injection quarantine
+    inj = per_check.get("injection") or {}
+    inj_flag = flag_by_name.get("injection_present")
+    inj_failed = bool(inj_flag is not None or inj.get("passed") is False)
+    rows.append(
+        VerificationCheckItem(
+            key="injection",
+            category="document",
+            label="Prompt-injection quarantine",
+            status="blocking" if inj_failed else "pass",
+            rule_ids=_flag_rules("injection_present", {"injection_present"}),
+            severity="quarantined" if inj_failed else "clean",
+            detail=(
+                "Document contained instruction-like text and was quarantined."
+                if inj_failed
+                else "No instruction-like patterns detected in slip text."
+            ),
+        ).model_dump()
+    )
+
+    # 2. Required field completeness
+    comp = per_check.get("completeness") or {}
+    miss_flag = flag_by_name.get("missing_field")
+    comp_passed = comp.get("passed")
+    if miss_flag is not None or comp_passed is False:
+        missing_fields = [
+            str(x)
+            for x in (comp.get("missing_fields") or (miss_flag or {}).get("missing_fields") or [])
+            if str(x) in ("employee_name", "employer_name", "net_salary", "salary_month")
+        ]
+        comp_detail = (
+            f"Missing required extracted slip fields: {', '.join(missing_fields)}."
+            if missing_fields
+            else scrub_sensitive_text(str((miss_flag or {}).get("summary") or "Incomplete or unreadable slip fields."))
+        )
+        rows.append(
+            VerificationCheckItem(
+                key="completeness",
+                category="document",
+                label="Required slip fields",
+                status="blocking",
+                rule_ids=_flag_rules("missing_field", {"missing_field"}),
+                severity=str((miss_flag or {}).get("severity") or "incomplete_fields"),
+                detail=comp_detail,
+            ).model_dump()
+        )
+    else:
+        rows.append(
+            VerificationCheckItem(
+                key="completeness",
+                category="document",
+                label="Required slip fields",
+                status="pass" if comp_passed is True else "unavailable",
+                rule_ids=_flag_rules("missing_field", {"missing_field"}),
+                severity="complete" if comp_passed is True else "unavailable",
+                detail=(
+                    "All core salary slip fields were extracted."
+                    if comp_passed is True
+                    else "Slip completeness check unavailable."
+                ),
+            ).model_dump()
+        )
+
+    # 3. Employee name match
+    nm = per_check.get("name_match") or {}
+    nm_flag = flag_by_name.get("name_mismatch")
+    nm_sim = float(nm["similarity"]) if nm.get("similarity") is not None else None
+    nm_passed = nm.get("passed")
+    rows.append(
+        VerificationCheckItem(
+            key="name_match",
+            category="document",
+            label="Applicant name match",
+            status="blocking" if (nm_flag is not None or nm_passed is False) else ("pass" if nm_passed is True else "unavailable"),
+            rule_ids=_flag_rules("name_mismatch", {"name_mismatch"}),
+            severity=str((nm_flag or {}).get("severity") or ("matched" if nm_passed is True else "unverified")),
+            similarity=nm_sim,
+            detail=(
+                scrub_sensitive_text(str((nm_flag or {}).get("summary") or f"Employee name mismatch (similarity={nm_sim:.2f})."))
+                if (nm_flag is not None or nm_passed is False)
+                else (
+                    f"Applicant name matches slip (similarity={nm_sim:.2f})."
+                    if nm_passed is True and nm_sim is not None
+                    else "Name comparison skipped due to missing slip name."
+                )
+            ),
+        ).model_dump()
+    )
+
+    # 4. Employer name match
+    em = per_check.get("employer_match") or {}
+    em_flag = flag_by_name.get("employer_mismatch")
+    em_sim = float(em["similarity"]) if em.get("similarity") is not None else None
+    em_passed = em.get("passed")
+    rows.append(
+        VerificationCheckItem(
+            key="employer_match",
+            category="document",
+            label="Employer name match",
+            status="blocking" if (em_flag is not None or em_passed is False) else ("pass" if em_passed is True else "unavailable"),
+            rule_ids=_flag_rules("employer_mismatch", {"employer_mismatch"}),
+            severity=str((em_flag or {}).get("severity") or ("matched" if em_passed is True else "unverified")),
+            similarity=em_sim,
+            detail=(
+                scrub_sensitive_text(str((em_flag or {}).get("summary") or f"Employer mismatch (similarity={em_sim:.2f})."))
+                if (em_flag is not None or em_passed is False)
+                else (
+                    f"Employer name matches slip (similarity={em_sim:.2f})."
+                    if em_passed is True and em_sim is not None
+                    else "Employer comparison skipped due to missing slip employer."
+                )
+            ),
+        ).model_dump()
+    )
+
+    # 5. Slip freshness
+    fr = per_check.get("freshness") or {}
+    fr_flag = flag_by_name.get("stale_document")
+    months_old = int(fr["months_old"]) if fr.get("months_old") is not None else None
+    fr_passed = fr.get("passed")
+    fr_sev = str((fr_flag or fr).get("severity") or ("fresh" if fr_passed is True else "unverified"))
+    if fr_flag is not None or fr_passed is False:
+        fr_detail = (
+            f"Slip age is {months_old} month(s) ({fr_sev})."
+            if months_old is not None
+            else "Slip date could not be verified as current."
+        )
+        fr_status: str = "blocking"
+    elif fr_passed is True:
+        fr_detail = f"Slip is {months_old} month(s) old (within 3-month limit)." if months_old is not None else "Slip freshness verified."
+        fr_status = "pass"
+    else:
+        fr_detail = "Slip month unavailable for freshness verification."
+        fr_status = "unavailable"
+    rows.append(
+        VerificationCheckItem(
+            key="freshness",
+            category="document",
+            label="Salary slip freshness",
+            status=fr_status,  # type: ignore[arg-type]
+            rule_ids=_flag_rules("stale_document", {"stale_document"}),
+            severity=fr_sev,
+            months_old=months_old,
+            detail=fr_detail,
+        ).model_dump()
+    )
+
+    # 6. Slip arithmetic consistency
+    ar = per_check.get("arithmetic") or {}
+    ar_flag = flag_by_name.get("arithmetic_inconsistent")
+    diff_pkr = int(ar["diff_pkr"]) if ar.get("diff_pkr") is not None else None
+    ar_passed = ar.get("passed")
+    rows.append(
+        VerificationCheckItem(
+            key="arithmetic",
+            category="document",
+            label="Slip arithmetic consistency",
+            status="blocking" if (ar_flag is not None or ar_passed is False) else ("pass" if ar_passed is True else "unavailable"),
+            rule_ids=_flag_rules("arithmetic_inconsistent", {"arithmetic_inconsistent"}),
+            severity=str((ar_flag or {}).get("severity") or ("consistent" if ar_passed is True else "unverified")),
+            diff_pkr=diff_pkr,
+            detail=(
+                scrub_sensitive_text(str((ar_flag or {}).get("summary") or "Slip gross minus deductions differs from net pay."))
+                if (ar_flag is not None or ar_passed is False)
+                else (
+                    f"Gross minus deductions matches net salary (diff PKR {diff_pkr or 0:,})."
+                    if ar_passed is True
+                    else "Gross/deduction totals unavailable for arithmetic check."
+                )
+            ),
+        ).model_dump()
+    )
+
+    # 7. Declared vs verified income consistency
+    inc = per_check.get("income_match") or {}
+    inc_flag = flag_by_name.get("income_mismatch")
+    inc_passed = inc.get("passed")
+    diff_pct = float(inc["diff_pct"]) if inc.get("diff_pct") is not None else None
+    inc_sev = str((inc_flag or inc).get("severity") or "unverifiable")
+    if inc_flag is not None or inc_passed is False:
+        inc_status: str = "blocking" if inc_sev == "above_escalation_threshold" else "attention"
+        inc_rules = _flag_rules(
+            "income_mismatch",
+            {"income_mismatch", "escalation"} if inc_status == "blocking" else {"income_mismatch", "verification"},
+            exclude_tags=frozenset() if inc_status == "blocking" else {"escalation"},
+        )
+        ver_str = f"PKR {verified_net:,}" if verified_net is not None else "Unavailable"
+        pct_str = f" ({diff_pct:+.1f}%)" if diff_pct is not None else ""
+        inc_detail = f"Declared PKR {declared_income:,} vs verified {ver_str}{pct_str}; {inc_sev.replace('_', ' ')}."
+    elif inc_passed is True:
+        inc_status = "pass"
+        inc_rules = find_rules_by_tags(policy_rules, {"income_mismatch", "verification"}, exclude_tags={"escalation"})
+        ver_str = f"PKR {verified_net:,}" if verified_net is not None else "Unavailable"
+        pct_str = f" ({diff_pct:+.1f}%)" if diff_pct is not None else ""
+        inc_detail = f"Declared PKR {declared_income:,} vs verified {ver_str}{pct_str} within tolerance."
+    else:
+        inc_status = "unavailable"
+        inc_rules = find_rules_by_tags(policy_rules, {"income_mismatch", "verification"}, exclude_tags={"escalation"})
+        inc_detail = f"Declared PKR {declared_income:,}; verified net salary unavailable."
+    rows.append(
+        VerificationCheckItem(
+            key="income_match",
+            category="document",
+            label="Declared vs verified income",
+            status=inc_status,  # type: ignore[arg-type]
+            rule_ids=inc_rules,
+            severity=inc_sev,
+            diff_pct=diff_pct,
+            detail=inc_detail,
+        ).model_dump()
+    )
+
+    # 8. Eligibility & affordability checks
+    for item in verification.get("eligibility_findings") or []:
+        if not isinstance(item, dict):
+            continue
+        chk_key = str(item.get("check", "eligibility"))
+        passed = bool(item.get("passed", False))
+        status_val: str = (
+            "pass"
+            if passed
+            else ("blocking" if chk_key in ("minimum_net_salary", "loan_amount_and_term_limits") else "attention")
+        )
+        rows.append(
+            VerificationCheckItem(
+                key=chk_key,
+                category="eligibility",
+                label=_ELIGIBILITY_LABELS.get(chk_key, chk_key.replace("_", " ").capitalize()),
+                status=status_val,  # type: ignore[arg-type]
+                rule_ids=[str(r) for r in (item.get("rule_ids") or [])],
+                severity="passed" if passed else ("failed_gate" if status_val == "blocking" else "review_required"),
+                detail=scrub_sensitive_text(str(item.get("detail", ""))),
+                dbr_pct=float(item["dbr_pct"]) if item.get("dbr_pct") is not None else None,
+            ).model_dump()
+        )
+
+    return rows
+
+
 def _build_score_result_dict(
     *,
     app: ApplicationRecord,
@@ -317,10 +585,22 @@ def _build_score_result_dict(
             flag=str(f.get("flag", "")),
             severity=str(f.get("severity", "")),
             rule_ids=[str(r) for r in (f.get("rule_ids") or [])],
-            summary=str(f.get("summary", "")),
+            summary="Document contained instruction-like text and was quarantined."
+            if str(f.get("flag", "")) == "injection_present"
+            else scrub_sensitive_text(str(f.get("summary", ""))),
         ).model_dump()
         for f in (verification.get("flags") or [])
     ]
+    verification_checks = _build_verification_checks(
+        verification=verification,
+        declared_income=app.declared_monthly_income,
+        policy_rules=list(services.runtime.policy_rules),
+    )
+    rule_reasons = {
+        str(k): scrub_sensitive_text(str(v))
+        for k, v in (policy.get("rule_reasons") or {}).items()
+        if str(k).strip()
+    }
 
     top_factors = [
         RiskFactor(
@@ -358,6 +638,7 @@ def _build_score_result_dict(
         document_version=doc.version,
         document_sha256=doc.sha256,
         flags=[FlagSummary(**f) for f in flags],
+        verification_checks=[VerificationCheckItem(**vc) for vc in verification_checks],
         verified_net_salary=verification.get("verified_net_salary"),
         raw_probability=raw_prob,
         calibrated_probability=cal_prob,
@@ -372,6 +653,7 @@ def _build_score_result_dict(
         ),
         recommendation=str(policy.get("recommendation", "manual_review")),
         applicable_rule_ids=[str(r) for r in (policy.get("applicable_rule_ids") or [])],
+        rule_reasons=rule_reasons,
         supporting_rules=[SupportingRule(**sr) for sr in supporting_rules],
         memo_text=str(memo.get("text", "")),
         memo_source=str(memo.get("source", "template")),
@@ -1313,6 +1595,7 @@ def create_app(
             application_id=app_rec.application_id,
             status=app_rec.status,  # type: ignore[arg-type]
             flags=score_obj.flags,
+            verification_checks=score_obj.verification_checks,
             declared_monthly_income=app_rec.declared_monthly_income,
             verified_net_salary=score_obj.verified_net_salary,
             raw_probability=score_obj.raw_probability,
@@ -1323,6 +1606,7 @@ def create_app(
             top_factors_note=score_obj.top_factors_note,
             recommendation=score_obj.recommendation,
             applicable_rule_ids=score_obj.applicable_rule_ids,
+            rule_reasons=score_obj.rule_reasons,
             supporting_rules=score_obj.supporting_rules,
             memo_text=score_obj.memo_text,
             memo_source=score_obj.memo_source,
