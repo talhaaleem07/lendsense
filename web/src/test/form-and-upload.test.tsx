@@ -451,4 +451,42 @@ describe("NewApplicationView validation, OpenAPI sync, Upload & Async Scoring Po
       vi.useRealTimers();
     }
   });
+
+  it("displays daily_quota_reached message when /score returns 429 daily_quota_reached", async () => {
+    server.use(
+      http.get("/api/bff/applications/APP-DETAIL01", () =>
+        HttpResponse.json(makeDetailPayload({ status: "document_uploaded" }))
+      ),
+      http.get("/api/bff/applications/APP-DETAIL01/audit", () =>
+        HttpResponse.json({ application_id: "APP-DETAIL01", events: [] })
+      ),
+      http.post("/api/bff/applications/APP-DETAIL01/score", () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "daily_quota_reached",
+              message: "The demo's daily assistant quota is used up; try again tomorrow (UTC).",
+              request_id: "req-quota-1",
+            },
+          },
+          { status: 429 }
+        )
+      )
+    );
+
+    render(
+      <ApplicationDetailView
+        applicationId="APP-DETAIL01"
+        officerRole="officer"
+        initialTab="document"
+      />
+    );
+
+    const scoreBtn = await screen.findByRole("button", { name: /Run assistant/i });
+    fireEvent.click(scoreBtn);
+
+    expect(
+      await screen.findByText(/daily assistant quota is used up; try again tomorrow \(UTC\)/i)
+    ).toBeInTheDocument();
+  });
 });

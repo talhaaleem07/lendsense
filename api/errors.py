@@ -50,6 +50,8 @@ def scrub_sensitive_text(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
         os.getenv("GEMINI_API_KEY", ""),
         os.getenv("DATABASE_URL", ""),
         os.getenv("JWT_SECRET", ""),
+        os.getenv("API_GATEWAY_KEY", ""),
+        os.getenv("ARTIFACTS_GITHUB_TOKEN", ""),
         *[s for s in extra_secrets if s],
     ]
     cleaned = redact_db_secrets(
@@ -74,7 +76,17 @@ class JsonLogFormatter(logging.Formatter):
             "request_id": getattr(record, "request_id", get_current_request_id()),
             "message": scrub_sensitive_text(record.getMessage()),
         }
-        for key in ("method", "path", "status", "latency_ms", "event"):
+        for key in (
+            "method",
+            "path",
+            "route_template",
+            "role",
+            "cold_start",
+            "status",
+            "latency_ms",
+            "event",
+            "reason",
+        ):
             val = getattr(record, key, None)
             if val is not None:
                 payload[key] = val
@@ -183,6 +195,29 @@ class RateLimitError(APIError):
         )
 
 
+class GatewayRequiredError(APIError):
+    status_code = 403
+    code = "gateway_required"
+
+
+class DailyQuotaReachedError(APIError):
+    status_code = 429
+    code = "daily_quota_reached"
+
+    def __init__(
+        self,
+        message: str = "The demo's daily assistant quota is used up; try again tomorrow (UTC).",
+        *,
+        retry_after: int = 3600,
+    ) -> None:
+        super().__init__(
+            message,
+            status_code=429,
+            code="daily_quota_reached",
+            headers={"Retry-After": str(max(1, int(retry_after)))},
+        )
+
+
 class ServiceUnavailableError(APIError):
     status_code = 503
     code = "service_unavailable"
@@ -275,28 +310,83 @@ def _error_response(
 
 
 class RequestIDLoggingMiddleware:
-    """ASGI middleware setting X-Request-ID, security headers, and JSON logs."""
+    """ASGI middleware setting X-Request-ID, gateway enforcement, security headers, and JSON logs."""
 
-    def __init__(self, app: ASGIApp, *, logger: logging.Logger | None = None) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        logger: logging.Logger | None = None,
+        require_gateway_key: bool = False,
+        api_gateway_key: str = "",
+        process_started_at: float | None = None,
+    ) -> None:
         self.app = app
         self.logger = logger or logging.getLogger(API_LOGGER_NAME)
+        self.require_gateway_key = bool(require_gateway_key)
+        self.api_gateway_key = api_gateway_key
+        self.process_started_at = (
+            process_started_at if process_started_at is not None else time.monotonic()
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
+        import hmac as _hmac
+
         path = str(scope.get("path", ""))
-        raw_headers = dict(scope.get("headers") or [])
+        method = str(scope.get("method", "GET")).upper()
+        raw_headers = {k.lower(): v for k, v in (scope.get("headers") or [])}
         client_req_id = raw_headers.get(b"x-request-id", b"").decode("latin-1") or None
         req_id = sanitize_request_id(client_req_id)
 
         state = scope.setdefault("state", {})
         state["request_id"] = req_id
 
+        provided_gw_key = raw_headers.get(b"x-gateway-key", b"").decode("latin-1").strip()
+        gw_verified = bool(
+            self.api_gateway_key
+            and provided_gw_key
+            and _hmac.compare_digest(provided_gw_key, self.api_gateway_key)
+        )
+        state["gateway_verified"] = gw_verified
+
         token = _request_id_ctx.set(req_id)
         t0 = time.monotonic()
+        cold_start = (t0 - self.process_started_at) < 60.0
         status_holder = {"status": 500}
+
+        if self.require_gateway_key and not (method == "GET" and path == "/health") and not gw_verified:
+            reason_code = "missing_gateway_key" if not provided_gw_key else "invalid_gateway_key"
+            resp = _error_response(
+                status_code=403,
+                code="gateway_required",
+                message="Direct API access requires a valid gateway key.",
+                request_id=req_id,
+                path=path,
+            )
+            status_holder["status"] = 403
+            await resp(scope, receive, send)
+            latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            self.logger.warning(
+                "gateway_rejected",
+                extra={
+                    "request_id": req_id,
+                    "method": method,
+                    "path": path,
+                    "route_template": "gateway_guard",
+                    "role": "anonymous",
+                    "cold_start": cold_start,
+                    "status": 403,
+                    "latency_ms": latency_ms,
+                    "event": "gateway_rejected",
+                    "reason": reason_code,
+                },
+            )
+            _request_id_ctx.reset(token)
+            return
 
         async def send_wrapper(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -320,12 +410,28 @@ class RequestIDLoggingMiddleware:
             raise
         finally:
             latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            route_obj = scope.get("route")
+            route_template = str(getattr(route_obj, "path", None) or "unmatched")
+            role = str(state.get("officer_role") or "anonymous")
+            app_obj = scope.get("app")
+            app_state = getattr(app_obj, "state", None)
+            svc = getattr(app_state, "services", None) if app_state is not None else None
+            if svc is not None and getattr(svc, "latency_metrics", None) is not None:
+                svc.latency_metrics.record(
+                    route=route_template,
+                    status=status_holder["status"],
+                    latency_ms=latency_ms,
+                    cold_start=cold_start,
+                )
             self.logger.info(
                 "http_request",
                 extra={
                     "request_id": req_id,
-                    "method": scope.get("method", ""),
-                    "path": path,
+                    "method": method,
+                    "path": route_template,
+                    "route_template": route_template,
+                    "role": role,
+                    "cold_start": cold_start,
                     "status": status_holder["status"],
                     "latency_ms": latency_ms,
                 },

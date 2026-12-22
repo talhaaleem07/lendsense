@@ -138,7 +138,12 @@ export function ApplicationDetailView({
     } catch (err: unknown) {
       if (!mountedRef.current) return;
       if (err instanceof BffClientError) {
-        if (err.status === 429) {
+        if (err.code === "daily_quota_reached") {
+          setScoreActionError(
+            err.message ||
+              "The demo's daily assistant quota is used up; try again tomorrow (UTC)."
+          );
+        } else if (err.status === 429) {
           setRateLimitSeconds(err.retryAfterSeconds ?? 30);
         } else {
           setAuditError(err.message);
@@ -318,7 +323,12 @@ export function ApplicationDetailView({
       await Promise.all([fetchDetail({ background: true }), fetchAuditEvents()]);
     } catch (err: unknown) {
       if (err instanceof BffClientError) {
-        if (err.status === 429) {
+        if (err.code === "daily_quota_reached") {
+          setScoreActionError(
+            err.message ||
+              "The demo's daily assistant quota is used up; try again tomorrow (UTC)."
+          );
+        } else if (err.status === 429) {
           setRateLimitSeconds(err.retryAfterSeconds ?? 30);
         } else if (err.status === 413) {
           setUploadError("Upload rejected (413): File exceeds the 2 MB size limit.");
@@ -396,7 +406,12 @@ export function ApplicationDetailView({
       }
     } catch (err: unknown) {
       if (err instanceof BffClientError) {
-        if (err.status === 429) {
+        if (err.code === "daily_quota_reached") {
+          setScoreActionError(
+            err.message ||
+              "The demo's daily assistant quota is used up; try again tomorrow (UTC)."
+          );
+        } else if (err.status === 429) {
           setRateLimitSeconds(err.retryAfterSeconds ?? 30);
         } else if (isServerUnavailableError(err)) {
           triggerWaking();

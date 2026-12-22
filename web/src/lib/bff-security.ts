@@ -34,6 +34,8 @@ const SAFE_ERROR_CODES = new Set([
   "demo_document_rejected",
   "decision_refused",
   "rate_limited",
+  "daily_quota_reached",
+  "gateway_required",
   "unauthorized",
   "forbidden",
   "service_unavailable",
@@ -44,6 +46,62 @@ const SAFE_ERROR_CODES = new Set([
   "csrf_rejected",
   "invalid_upstream_response",
 ]);
+
+const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const IPV6_RE = /^[0-9a-fA-F:]{2,45}$/;
+
+function isValidIpLiteral(candidate: string): boolean {
+  if (IPV4_RE.test(candidate)) return true;
+  if (candidate.includes(":") && IPV6_RE.test(candidate) && candidate.split(":").length >= 3) {
+    return true;
+  }
+  return false;
+}
+
+function isPublicIp(ip: string): boolean {
+  if (IPV4_RE.test(ip)) {
+    const parts = ip.split(".").map((n) => Number(n));
+    const a = parts[0] ?? 0;
+    const b = parts[1] ?? 0;
+    if (a === 10 || a === 127 || a === 0) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    return true;
+  }
+  const low = ip.toLowerCase();
+  if (low === "::1" || low === "::" || low.startsWith("fe80:") || low.startsWith("fc") || low.startsWith("fd")) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Extract visitor IP from Vercel/proxy headers:
+ * leftmost valid public IP in x-forwarded-for, else x-real-ip if valid.
+ */
+export function extractVisitorIpFromHeaders(headers: Headers): string | null {
+  const xff = (headers.get("x-forwarded-for") ?? "").trim();
+  if (xff) {
+    const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
+    for (const part of parts) {
+      if (isValidIpLiteral(part) && isPublicIp(part)) {
+        return part;
+      }
+    }
+    for (const part of parts) {
+      if (isValidIpLiteral(part)) {
+        return part;
+      }
+    }
+  }
+  const xReal = (headers.get("x-real-ip") ?? "").trim();
+  if (xReal && isValidIpLiteral(xReal)) {
+    return xReal;
+  }
+  return null;
+}
 
 export function sanitizeRequestId(candidate: string | null | undefined): string {
   if (candidate) {
@@ -233,6 +291,21 @@ export function matchBffRoute(
   ) {
     return {
       upstreamPath: "/admin/audit/verify",
+      requiresAuth: true,
+      isMultipartUpload: false,
+      allowedQueryKeys: [],
+      timeoutMs: 25_000,
+    };
+  }
+
+  if (
+    m === "GET" &&
+    segments.length === 2 &&
+    segments[0] === "admin" &&
+    (segments[1] === "metrics" || segments[1] === "drift")
+  ) {
+    return {
+      upstreamPath: `/admin/${segments[1]}`,
       requiresAuth: true,
       isMultipartUpload: false,
       allowedQueryKeys: [],

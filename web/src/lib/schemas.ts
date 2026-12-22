@@ -524,6 +524,70 @@ export const AuditVerifyResponseSchema = z.object({
 });
 export type AuditVerifyResponse = z.infer<typeof AuditVerifyResponseSchema>;
 
+export const RouteLatencyItemSchema = z.object({
+  route: z.string(),
+  count: z.number().int(),
+  error_count: z.number().int(),
+  error_rate: z.number(),
+  p50_ms: z.number(),
+  p95_ms: z.number(),
+  p99_ms: z.number(),
+});
+
+export const AdminMetricsResponseSchema = z.object({
+  scope_note: z.string(),
+  process_started_at: z.string(),
+  uptime_seconds: z.number(),
+  resident_memory_mb: z.number().nullable(),
+  buffer_size: z.number().int(),
+  rate_limited_429_count: z.number().int(),
+  scoring_duration_ms: z.object({
+    count: z.number().int(),
+    p50_ms: z.number(),
+    p95_ms: z.number(),
+    p99_ms: z.number(),
+  }),
+  routes: z.array(RouteLatencyItemSchema),
+});
+export type AdminMetricsResponse = z.infer<typeof AdminMetricsResponseSchema>;
+
+export const DriftTopBinSchema = z.object({
+  bin: z.string(),
+  reference_prop: z.number(),
+  current_prop: z.number(),
+  contribution: z.number(),
+});
+
+export const DriftFeatureItemSchema = z.object({
+  name: z.string(),
+  psi: z.number(),
+  status: z.enum(["ok", "warn", "alert"]),
+  sample_size: z.number().int(),
+  missing_count: z.number().int(),
+  top_contributing_bins: z.array(DriftTopBinSchema).optional().default([]),
+});
+
+export const AdminDriftResponseSchema = z.object({
+  status: z.enum(["ok", "warn", "alert", "insufficient_data", "reference_unavailable"]),
+  message: z.string(),
+  sample_size: z.number().int(),
+  min_samples: z.number().int(),
+  warn_threshold: z.number(),
+  alert_threshold: z.number(),
+  policy_rule_id: z.string(),
+  demo_caveat: z.string(),
+  zone_mix: z
+    .object({
+      current_counts: z.record(z.string(), z.number().int()),
+      current_proportions: z.record(z.string(), z.number()),
+      reference_proportions: z.record(z.string(), z.number()),
+    })
+    .nullable(),
+  score_drift: DriftFeatureItemSchema.nullable(),
+  features: z.array(DriftFeatureItemSchema),
+});
+export type AdminDriftResponse = z.infer<typeof AdminDriftResponseSchema>;
+
 export type ParseResult<T> =
   | { ok: true; data: T }
   | { ok: false; errorCode: string };

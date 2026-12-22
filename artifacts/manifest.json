@@ -37,6 +37,13 @@
       "relative_path": "artifacts/categories.json",
       "size_bytes": 2975,
       "sha256": "6c334d70c32e5a37234aeaf6b2d91ee12fc5e01ee90d35f4a9c6dbc0dba58ebd"
+    },
+    "drift_reference": {
+      "filename": "drift_reference.json",
+      "relative_path": "artifacts/drift_reference.json",
+      "size_bytes": 9761,
+      "sha256": "31ed4efdc8231c6b914bddd9767cc7d8a480b3e0b338c003d93d3969fe8e26d2",
+      "optional": true
     }
   }
 }

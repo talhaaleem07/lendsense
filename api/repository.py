@@ -24,7 +24,7 @@ from api.audit import (
     sanitize_audit_payload,
 )
 from api.db import is_connection_closed_error
-from api.errors import ConflictError, InvalidStateError, NotFoundError
+from api.errors import ConflictError, DailyQuotaReachedError, InvalidStateError, NotFoundError
 from api.migrations_runner import validate_schema_name
 from src.policy_store import DatabaseConnectionError, redact_db_secrets
 
@@ -104,6 +104,19 @@ class ApplicationRecord:
     created_by: str = "system"
     active_thread_id: str | None = None
     seq: int = 0
+
+
+@dataclass
+class DriftObservationRecord:
+    """Privacy-safe numeric model inputs + score observation for PSI drift monitoring."""
+
+    observation_id: str
+    application_id: str
+    score_result_id: str
+    created_at: str
+    calibrated_probability: float
+    zone: str
+    inputs: dict[str, float | None]
 
 
 @dataclass
@@ -277,7 +290,16 @@ class Repository(Protocol):
         *,
         allow_rescore: bool = False,
         now: datetime | None = None,
+        daily_limit: int = 0,
+        actor: str = "system",
+        request_id: str = "-",
     ) -> tuple[ApplicationRecord, str]:
+        ...
+
+    def save_drift_observation(self, obs: DriftObservationRecord) -> DriftObservationRecord:
+        ...
+
+    def list_drift_observations(self, *, limit: int = 5000) -> list[DriftObservationRecord]:
         ...
 
     def release_scoring_claim(
@@ -369,6 +391,8 @@ class InMemoryRepository:
         self._scores: dict[str, list[ScoreRecord]] = {}
         self._decisions: dict[str, list[DecisionRecord]] = {}
         self._audit: list[AuditEntry] = []
+        self._daily_usage: dict[str, tuple[int, bool]] = {}
+        self._drift_obs: list[DriftObservationRecord] = []
 
     # --- Officers & auth ---
     def create_officer(self, officer: OfficerRecord) -> OfficerRecord:
@@ -570,8 +594,13 @@ class InMemoryRepository:
         *,
         allow_rescore: bool = False,
         now: datetime | None = None,
+        daily_limit: int = 0,
+        actor: str = "system",
+        request_id: str = "-",
     ) -> tuple[ApplicationRecord, str]:
         with self._lock:
+            now_dt = _as_utc_dt(now) or utc_now_dt()
+            day_key = now_dt.date().isoformat()
             app = self._apps.get(application_id)
             if app is None:
                 raise NotFoundError(f"Application {application_id!r} not found.")
@@ -599,10 +628,36 @@ class InMemoryRepository:
                     "scoring",
                     f"Cannot score application in status {app.status!r}.",
                 )
+            if daily_limit > 0:
+                used, cap_audited = self._daily_usage.get(day_key, (0, False))
+                if used >= daily_limit:
+                    if not cap_audited:
+                        self._daily_usage[day_key] = (used, True)
+                        self.append_audit_event(
+                            actor=actor,
+                            action="daily_cap_hit",
+                            entity="daily_usage",
+                            entity_id=day_key,
+                            request_id=request_id,
+                            payload={"day": day_key, "limit": daily_limit, "used": used},
+                            ts=now_dt,
+                        )
+                    raise DailyQuotaReachedError()
+                self._daily_usage[day_key] = (used + 1, cap_audited)
             prev_status = app.status
             app.status = "scoring"
-            app.updated_at = (_as_utc_dt(now) or utc_now_dt()).isoformat()
+            app.updated_at = now_dt.isoformat()
             return replace(app, model_inputs=dict(app.model_inputs)), prev_status
+
+    def save_drift_observation(self, obs: DriftObservationRecord) -> DriftObservationRecord:
+        with self._lock:
+            stored = replace(obs, inputs=dict(obs.inputs))
+            self._drift_obs.append(stored)
+            return replace(stored, inputs=dict(stored.inputs))
+
+    def list_drift_observations(self, *, limit: int = 5000) -> list[DriftObservationRecord]:
+        with self._lock:
+            return [replace(o, inputs=dict(o.inputs)) for o in self._drift_obs[-limit:]]
 
     def release_scoring_claim(
         self,
@@ -833,6 +888,7 @@ class InMemoryRepository:
             self._docs.clear()
             self._scores.clear()
             self._decisions.clear()
+            self._drift_obs.clear()
             return app_ids
 
     def close(self) -> None:
@@ -971,6 +1027,24 @@ class SqliteRepository:
                     payload_json TEXT NOT NULL,
                     prev_hash TEXT NOT NULL,
                     hash TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS daily_usage (
+                    day TEXT PRIMARY KEY,
+                    score_runs INTEGER NOT NULL DEFAULT 0,
+                    cap_hit_audited INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS drift_observations (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id TEXT NOT NULL UNIQUE,
+                    application_id TEXT NOT NULL,
+                    score_result_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    calibrated_probability REAL NOT NULL,
+                    zone TEXT NOT NULL,
+                    inputs_json TEXT NOT NULL
                 );
                 """
             )
@@ -1445,8 +1519,13 @@ class SqliteRepository:
         *,
         allow_rescore: bool = False,
         now: datetime | None = None,
+        daily_limit: int = 0,
+        actor: str = "system",
+        request_id: str = "-",
     ) -> tuple[ApplicationRecord, str]:
         with self._lock:
+            now_dt = _as_utc_dt(now) or utc_now_dt()
+            day_key = now_dt.date().isoformat()
             row = self._conn.execute(
                 "SELECT * FROM applications WHERE application_id = ?",
                 (application_id,),
@@ -1479,7 +1558,45 @@ class SqliteRepository:
                     "scoring",
                     f"Cannot score application in status {current_status!r}.",
                 )
-            now_iso = (_as_utc_dt(now) or utc_now_dt()).isoformat()
+            now_iso = now_dt.isoformat()
+            if daily_limit > 0:
+                du = self._conn.execute(
+                    "SELECT score_runs, cap_hit_audited FROM daily_usage WHERE day = ?",
+                    (day_key,),
+                ).fetchone()
+                used = int(du["score_runs"]) if du is not None else 0
+                cap_audited = bool(du["cap_hit_audited"]) if du is not None else False
+                if used >= daily_limit:
+                    if not cap_audited:
+                        self._conn.execute(
+                            """
+                            INSERT INTO daily_usage (day, score_runs, cap_hit_audited, updated_at)
+                            VALUES (?, ?, 1, ?)
+                            ON CONFLICT(day) DO UPDATE SET cap_hit_audited = 1, updated_at = excluded.updated_at
+                            """,
+                            (day_key, used, now_iso),
+                        )
+                        self._conn.commit()
+                        self.append_audit_event(
+                            actor=actor,
+                            action="daily_cap_hit",
+                            entity="daily_usage",
+                            entity_id=day_key,
+                            request_id=request_id,
+                            payload={"day": day_key, "limit": daily_limit, "used": used},
+                            ts=now_dt,
+                        )
+                    raise DailyQuotaReachedError()
+                self._conn.execute(
+                    """
+                    INSERT INTO daily_usage (day, score_runs, cap_hit_audited, updated_at)
+                    VALUES (?, 1, 0, ?)
+                    ON CONFLICT(day) DO UPDATE SET
+                        score_runs = daily_usage.score_runs + 1,
+                        updated_at = excluded.updated_at
+                    """,
+                    (day_key, now_iso),
+                )
             placeholders = ",".join("?" for _ in allowed_sources)
             cur = self._conn.execute(
                 f"""
@@ -1500,6 +1617,51 @@ class SqliteRepository:
                 (application_id,),
             ).fetchone()
             return self._row_to_app(updated), current_status
+
+    def save_drift_observation(self, obs: DriftObservationRecord) -> DriftObservationRecord:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO drift_observations (
+                    id, application_id, score_result_id, created_at, calibrated_probability, zone, inputs_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    obs.observation_id,
+                    obs.application_id,
+                    obs.score_result_id,
+                    obs.created_at,
+                    float(obs.calibrated_probability),
+                    obs.zone,
+                    json.dumps(obs.inputs, ensure_ascii=False),
+                ),
+            )
+            self._conn.commit()
+            return replace(obs, inputs=dict(obs.inputs))
+
+    def list_drift_observations(self, *, limit: int = 5000) -> list[DriftObservationRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, application_id, score_result_id, created_at, calibrated_probability, zone, inputs_json
+                FROM drift_observations
+                ORDER BY seq DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+            return [
+                DriftObservationRecord(
+                    observation_id=str(r["id"]),
+                    application_id=str(r["application_id"]),
+                    score_result_id=str(r["score_result_id"]),
+                    created_at=str(r["created_at"]),
+                    calibrated_probability=float(r["calibrated_probability"]),
+                    zone=str(r["zone"]),
+                    inputs=json.loads(r["inputs_json"]),
+                )
+                for r in reversed(rows)
+            ]
 
     def release_scoring_claim(
         self,
@@ -1849,6 +2011,7 @@ class SqliteRepository:
         with self._lock:
             app_rows = self._conn.execute("SELECT application_id FROM applications").fetchall()
             app_ids = [str(r["application_id"]) for r in app_rows]
+            self._conn.execute("DELETE FROM drift_observations")
             self._conn.execute("DELETE FROM decisions")
             self._conn.execute("DELETE FROM scores")
             self._conn.execute("DELETE FROM documents")
@@ -2472,11 +2635,18 @@ class PostgresRepository:
         *,
         allow_rescore: bool = False,
         now: datetime | None = None,
+        daily_limit: int = 0,
+        actor: str = "system",
+        request_id: str = "-",
     ) -> tuple[ApplicationRecord, str]:
         s = self.schema
         now_dt = _as_utc_dt(now) or utc_now_dt()
+        day_date = now_dt.date()
+        need_cap_audit = False
+        cap_used = 0
 
         def _op(conn: psycopg.Connection[Any]) -> tuple[ApplicationRecord, str]:
+            nonlocal need_cap_audit, cap_used
             with conn.transaction():
                 app_row = conn.execute(
                     f"SELECT * FROM {s}.applications WHERE id = %s FOR UPDATE",
@@ -2514,6 +2684,33 @@ class PostgresRepository:
                         "scoring",
                         f"Cannot score application in status {current_status!r}.",
                     )
+                if daily_limit > 0:
+                    inc_row = conn.execute(
+                        f"""
+                        INSERT INTO {s}.daily_usage (day, score_runs, cap_hit_audited, updated_at)
+                        VALUES (%s, 1, FALSE, %s)
+                        ON CONFLICT (day) DO UPDATE SET
+                            score_runs = {s}.daily_usage.score_runs + 1,
+                            updated_at = EXCLUDED.updated_at
+                        WHERE {s}.daily_usage.score_runs < %s
+                        RETURNING score_runs
+                        """,
+                        (day_date, now_dt, daily_limit),
+                    ).fetchone()
+                    if inc_row is None:
+                        mark = conn.execute(
+                            f"""
+                            UPDATE {s}.daily_usage
+                            SET cap_hit_audited = TRUE, updated_at = %s
+                            WHERE day = %s AND cap_hit_audited = FALSE
+                            RETURNING score_runs
+                            """,
+                            (now_dt, day_date),
+                        ).fetchone()
+                        if mark is not None:
+                            need_cap_audit = True
+                            cap_used = int(mark["score_runs"])
+                        return app_row, "__DAILY_QUOTA_REACHED__"  # commit cap_hit_audited flag cleanly
                 updated = conn.execute(
                     f"""
                     UPDATE {s}.applications
@@ -2525,6 +2722,73 @@ class PostgresRepository:
                 ).fetchone()
             assert updated is not None
             return self._row_to_app(updated), current_status
+
+        res_app, res_status = self._run_with_conn_retry(_op)
+        if res_status == "__DAILY_QUOTA_REACHED__":
+            if need_cap_audit:
+                self.append_audit_event(
+                    actor=actor,
+                    action="daily_cap_hit",
+                    entity="daily_usage",
+                    entity_id=day_date.isoformat(),
+                    request_id=request_id,
+                    payload={"day": day_date.isoformat(), "limit": daily_limit, "used": cap_used},
+                    ts=now_dt,
+                )
+            raise DailyQuotaReachedError()
+        return res_app, res_status
+
+    def save_drift_observation(self, obs: DriftObservationRecord) -> DriftObservationRecord:
+        s = self.schema
+        obs_dt = _as_utc_dt(datetime.fromisoformat(obs.created_at)) or utc_now_dt()
+
+        def _op(conn: psycopg.Connection[Any]) -> DriftObservationRecord:
+            with conn.transaction():
+                conn.execute(
+                    f"""
+                    INSERT INTO {s}.drift_observations (
+                        id, application_id, score_result_id, created_at, calibrated_probability, zone, inputs
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb)
+                    """,
+                    (
+                        obs.observation_id,
+                        obs.application_id,
+                        obs.score_result_id,
+                        obs_dt,
+                        float(obs.calibrated_probability),
+                        obs.zone,
+                        json.dumps(obs.inputs, ensure_ascii=False),
+                    ),
+                )
+            return replace(obs, inputs=dict(obs.inputs))
+
+        return self._run_with_conn_retry(_op)
+
+    def list_drift_observations(self, *, limit: int = 5000) -> list[DriftObservationRecord]:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> list[DriftObservationRecord]:
+            rows = conn.execute(
+                f"""
+                SELECT id, application_id, score_result_id, created_at, calibrated_probability, zone, inputs
+                FROM {s}.drift_observations
+                ORDER BY seq DESC
+                LIMIT %s
+                """,
+                (int(limit),),
+            ).fetchall()
+            return [
+                DriftObservationRecord(
+                    observation_id=str(r["id"]),
+                    application_id=str(r["application_id"]),
+                    score_result_id=str(r["score_result_id"]),
+                    created_at=canonical_audit_ts(r["created_at"]),
+                    calibrated_probability=float(r["calibrated_probability"]),
+                    zone=str(r["zone"]),
+                    inputs=dict(r["inputs"] or {}),
+                )
+                for r in reversed(rows)
+            ]
 
         return self._run_with_conn_retry(_op)
 
@@ -2970,6 +3234,7 @@ class PostgresRepository:
             with conn.transaction():
                 rows = conn.execute(f"SELECT id FROM {s}.applications").fetchall()
                 app_ids = [str(r["id"]) for r in rows]
+                conn.execute(f"DELETE FROM {s}.drift_observations")
                 conn.execute(f"DELETE FROM {s}.decisions")
                 conn.execute(f"DELETE FROM {s}.score_results")
                 conn.execute(f"DELETE FROM {s}.documents")

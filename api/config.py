@@ -134,6 +134,16 @@ class Settings:
     rate_limit_upload_per_min: int = 10
     account_lockout_max_failures: int = 5
     account_lockout_minutes: int = 15
+    artifacts_source: str = ""
+    artifacts_github_repo: str = ""
+    artifacts_release_tag: str = "v1"
+    artifacts_github_token: str = ""
+    artifacts_dir: Path = Path("/tmp/artifacts")
+    artifacts_max_bytes: int = 50 * 1024 * 1024
+    require_gateway_key: bool = False
+    api_gateway_key: str = ""
+    daily_score_limit: int = 100
+    drift_min_samples: int = 30
 
     def __repr__(self) -> str:
         return (
@@ -156,6 +166,20 @@ def validate_startup_config(settings: Settings) -> Settings:
         )
     if settings.jwt_ttl_minutes < 1:
         raise ValueError("JWT_TTL_MINUTES must be >= 1.")
+
+    if settings.require_gateway_key and len(settings.api_gateway_key.strip()) < 32:
+        raise ValueError(
+            "API_GATEWAY_KEY must be set and at least 32 characters long when REQUIRE_GATEWAY_KEY=true."
+        )
+    art_src = str(settings.artifacts_source).strip().lower()
+    if art_src not in ("", "github_release"):
+        raise ValueError(f"Unsupported ARTIFACTS_SOURCE: {settings.artifacts_source!r}")
+    if settings.artifacts_max_bytes < 1:
+        raise ValueError("ARTIFACTS_MAX_BYTES must be >= 1.")
+    if settings.daily_score_limit < 0:
+        raise ValueError("DAILY_SCORE_LIMIT must be >= 0.")
+    if settings.drift_min_samples < 1:
+        raise ValueError("DRIFT_MIN_SAMPLES must be >= 1.")
 
     repo_backend = str(settings.repository_backend).strip().lower()
     if repo_backend not in ("postgres", "sqlite", "memory"):
@@ -246,12 +270,30 @@ def load_settings(
     has_db_url = bool(os.getenv("DATABASE_URL", "").strip()) if load_env else False
     default_backend = "postgres" if has_db_url else "sqlite"
 
-    raw_model_dir = str(_get("MODEL_DIR") or "").strip()
-    resolved_model_dir: Path | None = (
-        _resolve_path(raw_model_dir, PROJECT_ROOT / "models") if raw_model_dir else None
+    raw_artifacts_source = str(_get("ARTIFACTS_SOURCE") or "").strip().lower()
+    raw_artifacts_dir = str(_get("ARTIFACTS_DIR") or "").strip()
+    resolved_artifacts_dir = (
+        _resolve_path(raw_artifacts_dir, Path("/tmp/artifacts"))
+        if raw_artifacts_dir
+        else Path("/tmp/artifacts")
     )
+
+    raw_model_dir = str(_get("MODEL_DIR") or "").strip()
+    if raw_model_dir:
+        resolved_model_dir: Path | None = _resolve_path(raw_model_dir, PROJECT_ROOT / "models")
+    elif raw_artifacts_source == "github_release":
+        resolved_model_dir = resolved_artifacts_dir
+    else:
+        resolved_model_dir = None
+
     artifact_base = resolved_model_dir if resolved_model_dir is not None else (PROJECT_ROOT / "models")
-    default_hashes_file = "manifest.json" if resolved_model_dir is not None else "frozen_hashes.json"
+    if raw_artifacts_source == "github_release":
+        # Manifest of record is ALWAYS the committed artifacts/manifest.json shipped in the image.
+        default_hashes_path = (PROJECT_ROOT / "artifacts" / "manifest.json").resolve()
+    elif resolved_model_dir is not None:
+        default_hashes_path = (resolved_model_dir / "manifest.json").resolve()
+    else:
+        default_hashes_path = (PROJECT_ROOT / "models" / "frozen_hashes.json").resolve()
 
     repo_backend_raw = str(_get("REPOSITORY_BACKEND") or default_backend).strip().lower()
     cp_backend_raw = str(_get("CHECKPOINT_BACKEND") or default_backend).strip().lower()
@@ -271,7 +313,7 @@ def load_settings(
         audit_dir=_resolve_path(_get("AUDIT_DIR"), PROJECT_ROOT / "models" / "agent_runs"),
         model_dir=resolved_model_dir,
         frozen_hashes_path=_resolve_path(
-            _get("FROZEN_HASHES_PATH"), artifact_base / default_hashes_file
+            _get("FROZEN_HASHES_PATH"), default_hashes_path
         ),
         xgb_model_path=_resolve_path(_get("XGB_MODEL_PATH"), artifact_base / "xgb_final.json"),
         calibrator_path=_resolve_path(
@@ -321,6 +363,27 @@ def load_settings(
         ),
         rate_limit_upload_per_min=_parse_int(
             _get("RATE_LIMIT_UPLOAD_PER_MIN"), name="RATE_LIMIT_UPLOAD_PER_MIN", default=10, min_value=1
+        ),
+        artifacts_source=raw_artifacts_source,
+        artifacts_github_repo=str(_get("ARTIFACTS_GITHUB_REPO") or "").strip(),
+        artifacts_release_tag=str(_get("ARTIFACTS_RELEASE_TAG") or "v1").strip() or "v1",
+        artifacts_github_token=str(_get("ARTIFACTS_GITHUB_TOKEN") or ""),
+        artifacts_dir=resolved_artifacts_dir,
+        artifacts_max_bytes=_parse_int(
+            _get("ARTIFACTS_MAX_BYTES"),
+            name="ARTIFACTS_MAX_BYTES",
+            default=50 * 1024 * 1024,
+            min_value=1,
+        ),
+        require_gateway_key=_parse_bool(
+            _get("REQUIRE_GATEWAY_KEY"), name="REQUIRE_GATEWAY_KEY", default=False
+        ),
+        api_gateway_key=str(_get("API_GATEWAY_KEY") or ""),
+        daily_score_limit=_parse_int(
+            _get("DAILY_SCORE_LIMIT"), name="DAILY_SCORE_LIMIT", default=100, min_value=0
+        ),
+        drift_min_samples=_parse_int(
+            _get("DRIFT_MIN_SAMPLES"), name="DRIFT_MIN_SAMPLES", default=30, min_value=1
         ),
     )
     return validate_startup_config(settings)

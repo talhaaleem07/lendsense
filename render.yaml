@@ -1,0 +1,57 @@
+# Render Blueprint for LendSense FastAPI Service (Singapore, Free Tier, Docker)
+# Verified against Render Blueprint spec: runtime=docker, region=singapore, plan=free, sync=false for secrets.
+# Enable "Auto-Deploy: After CI Checks Pass" in the Render Dashboard if you want CI-gated deploys.
+
+services:
+  - type: web
+    name: lendsense-api
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: false
+    numInstances: 1
+    envVars:
+      - key: DEMO_MODE
+        value: "true"
+      - key: DOCS_ENABLED
+        value: "false"
+      - key: CHECKPOINT_BACKEND
+        value: postgres
+      - key: REPOSITORY_BACKEND
+        value: postgres
+      - key: DB_SCHEMA
+        value: app
+      - key: UPLOAD_DIR
+        value: /tmp/uploads
+      - key: MODEL_DIR
+        value: /tmp/artifacts
+      - key: ARTIFACTS_SOURCE
+        value: github_release
+      - key: ARTIFACTS_RELEASE_TAG
+        value: v1
+      - key: TRUST_PROXY
+        value: "true"
+      - key: REQUIRE_GATEWAY_KEY
+        value: "true"
+      - key: DAILY_SCORE_LIMIT
+        value: "100"
+      - key: DRIFT_MIN_SAMPLES
+        value: "30"
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: ARTIFACTS_GITHUB_REPO
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: API_GATEWAY_KEY
+        sync: false
+      - key: ARTIFACTS_GITHUB_TOKEN
+        sync: false

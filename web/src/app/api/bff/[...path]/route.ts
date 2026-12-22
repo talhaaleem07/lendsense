@@ -3,6 +3,7 @@ import { callUpstreamApi } from "@/lib/api-server";
 import {
   buildSafeErrorEnvelope,
   clearSessionCookie,
+  extractVisitorIpFromHeaders,
   filterQueryString,
   matchBffRoute,
   sanitizeRequestId,
@@ -225,6 +226,7 @@ async function handleBff(
     body: upstreamBody,
     timeoutMs: matched.timeoutMs,
     requestId: reqId,
+    clientIp: extractVisitorIpFromHeaders(request.headers),
   });
 
   const respHeaders: Record<string, string> = {

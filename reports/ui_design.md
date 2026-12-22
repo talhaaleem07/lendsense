@@ -203,3 +203,12 @@ Explains what admins can do (manage accounts by CLI, verify the audit chain) and
 ### 8.7 E2E
 
 Playwright specs `web/e2e/e1..e4*.spec.ts` and harness `web/scripts/e2e.mjs` → `web/scripts/e2e_stack.py` (temporary `test_<uuid>` schema, temporary officers, guaranteed cleanup). See `reports/e2e_report.md` for status: the Chromium download failed on this machine, so the browser run and screenshots are pending; the same E1–E4 flows were verified through the BFF with an HTTP client.
+
+---
+
+## 9. Day 24 Deployment & Monitoring UI Updates
+
+- **BFF Gateway & Visitor IP (`web/src/lib/api-server.ts`, `web/src/lib/bff-security.ts`):** Every upstream BFF request strips any browser-supplied `x-gateway-key` / `x-client-ip`, attaches server-only `API_GATEWAY_KEY` as `X-Gateway-Key`, and forwards the leftmost valid public IP from `x-forwarded-for` (or `x-real-ip`) as `X-Client-IP`.
+- **Cold-Start Budget (`web/src/components/ServerWaking.tsx`):** `DEFAULT_MAX_WAIT_MS` increased from `90,000 ms` to `150,000 ms` with messaging explaining the free-tier Render cold start (up to ~2 minutes).
+- **Daily Quota Error (`web/src/components/ApplicationDetailView.tsx`):** `429 daily_quota_reached` renders a clear daily-quota message without triggering a per-minute `Retry-After` countdown.
+- **Admin Monitoring (`web/src/components/AdminAuditView.tsx`):** Adds `/admin/metrics` (per-process latency table, 429 count, uptime, resident memory) and `/admin/drift` (PSI drift table with `OK`/`Watch`/`Alert` badges, `sample_size`, and the mandatory demo caveat). `/admin/metrics` and `/admin/drift` are allow-listed in `matchBffRoute`.

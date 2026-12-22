@@ -181,7 +181,7 @@ describe("LoginView, ServerWaking, ApplicationsListView, and Session Expiry", ()
       await flushMicrotasksAndIO();
     });
     expect(
-      screen.getByText(/The demo server is waking up \(about 20 seconds\)/i)
+      screen.getByText(/The demo server is waking up and may take up to two minutes on the free tier/i)
     ).toBeInTheDocument();
 
     // Backoff schedule attempt 1 = 2000ms, attempt 2 = 4000ms -> succeeds on 3rd health call

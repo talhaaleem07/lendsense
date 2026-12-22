@@ -23,7 +23,8 @@ from psycopg_pool import ConnectionPool
 from agent.graph import build_agent_graph, open_sqlite_checkpointer
 from agent.nodes import AgentRuntime
 from agent.params import PolicyParams, load_policy_params
-from api.config import Settings, validate_startup_config
+from api.artifacts_fetch import ArtifactFetchError, ensure_artifacts_from_github_release
+from api.config import PROJECT_ROOT, Settings, validate_startup_config
 from api.db import (
     PooledPolicyStore,
     SchemaPostgresSaver,
@@ -38,6 +39,7 @@ from api.errors import (
     get_current_request_id,
     scrub_sensitive_text,
 )
+from api.monitoring import LatencyRingBuffer, load_drift_reference
 from api.ratelimit import SlidingWindowRateLimiter, extract_client_ip
 from api.repository import (
     InMemoryRepository,
@@ -123,6 +125,8 @@ def verify_frozen_artifacts(settings: Settings) -> tuple[bool, list[str], str]:
                 continue
             target_path = (base_dir / str(rel)).resolve()
         if not target_path.exists():
+            if key == "drift_reference":
+                continue
             problems.append(f"Missing frozen artifact for {key!r}.")
             continue
         actual_sha = file_sha256(target_path).lower()
@@ -183,6 +187,10 @@ class AppServices:
     app_pool: ConnectionPool | None = None
     cp_pool: ConnectionPool | None = None
     runtime_init_lock: threading.Lock = field(default_factory=threading.Lock)
+    latency_metrics: LatencyRingBuffer = field(default_factory=LatencyRingBuffer)
+    mono_clock: Callable[[], float] = time.monotonic
+    process_started_mono: float = field(default_factory=time.monotonic)
+    drift_reference: dict[str, Any] | None = None
 
     def now_dt(self) -> datetime:
         return datetime.fromtimestamp(float(self.clock()), tz=timezone.utc)
@@ -230,6 +238,29 @@ def build_app_services(
         swept = sweep_stale_temp_pdfs(settings.upload_dir)
         if swept:
             logger.info("swept_stale_temp_pdfs count=%d", swept)
+
+    if settings.artifacts_source == "github_release":
+        fetch_target = settings.model_dir or settings.artifacts_dir
+        committed_manifest = (PROJECT_ROOT / "artifacts" / "manifest.json").resolve()
+        try:
+            fetch_res = ensure_artifacts_from_github_release(
+                manifest_path=committed_manifest,
+                target_dir=fetch_target,
+                github_repo=settings.artifacts_github_repo,
+                release_tag=settings.artifacts_release_tag,
+                github_token=settings.artifacts_github_token,
+                max_total_bytes=settings.artifacts_max_bytes,
+            )
+            logger.info(
+                "artifacts_ready downloaded=%d skipped_valid=%d missing_optional=%d",
+                len(fetch_res.downloaded),
+                len(fetch_res.skipped_valid),
+                len(fetch_res.missing_optional),
+            )
+        except ArtifactFetchError as exc:
+            if not settings.allow_degraded:
+                raise RuntimeError(f"Startup aborted: artifact fetch failed: {exc}") from None
+            logger.warning("artifacts_fetch_degraded: %s", exc)
 
     artifacts_verified, artifact_problems, model_hash = verify_frozen_artifacts(settings)
     if not artifacts_verified and not settings.allow_degraded:
@@ -414,6 +445,10 @@ def build_app_services(
         db_pool=db_pool,
         app_pool=app_pool,
         cp_pool=cp_pool,
+        latency_metrics=LatencyRingBuffer(),
+        mono_clock=mono_clock,
+        process_started_mono=float(mono_clock()),
+        drift_reference=load_drift_reference(settings.model_dir, PROJECT_ROOT),
     )
 
 
@@ -436,7 +471,11 @@ def get_settings_dep(services: AppServices = Depends(get_services)) -> Settings:
 
 
 def _enforce_unauth_rate_limit(request: Request, svc: AppServices) -> None:
-    ip = extract_client_ip(request, trust_proxy=svc.settings.trust_proxy)
+    ip = extract_client_ip(
+        request,
+        trust_proxy=svc.settings.trust_proxy,
+        gateway_verified=bool(getattr(request.state, "gateway_verified", False)),
+    )
     decision = svc.rate_limiter.check_and_hit(
         f"unauth:{ip}",
         limit=svc.settings.rate_limit_unauth_per_min,
@@ -529,6 +568,7 @@ def get_current_officer(
             retry_after=rl.retry_after_seconds,
         )
 
+    request.state.officer_role = officer.role
     return AuthenticatedOfficer(
         officer_id=officer.id,
         username=officer.username,

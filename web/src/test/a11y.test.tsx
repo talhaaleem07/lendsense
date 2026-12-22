@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import axe from "axe-core";
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { server } from "@/test/setup";
 import { LoginView } from "@/components/LoginView";
@@ -262,6 +262,50 @@ describe("Accessibility Checks (axe-core)", () => {
           broken_seq: null,
           message: "All 12 audit entries verified.",
         })
+      ),
+      http.get("*/api/bff/admin/metrics", () =>
+        HttpResponse.json({
+          scope_note: "Per-process ring buffer.",
+          process_started_at: "2026-12-20T00:00:00Z",
+          uptime_seconds: 50.0,
+          resident_memory_mb: 150.0,
+          buffer_size: 4,
+          rate_limited_429_count: 0,
+          scoring_duration_ms: { count: 1, p50_ms: 100.0, p95_ms: 100.0, p99_ms: 100.0 },
+          routes: [
+            {
+              route: "/applications",
+              count: 4,
+              error_count: 0,
+              error_rate: 0.0,
+              p50_ms: 12.0,
+              p95_ms: 20.0,
+              p99_ms: 22.0,
+            },
+          ],
+        })
+      ),
+      http.get("*/api/bff/admin/drift", () =>
+        HttpResponse.json({
+          status: "ok",
+          message: "Monitored distributions within thresholds.",
+          sample_size: 25,
+          min_samples: 20,
+          warn_threshold: 0.1,
+          alert_threshold: 0.25,
+          policy_rule_id: "R-11.1",
+          demo_caveat: "Demo applicants supply partial features.",
+          zone_mix: null,
+          score_drift: {
+            name: "calibrated_probability",
+            psi: 0.04,
+            status: "ok",
+            sample_size: 25,
+            missing_count: 0,
+            top_contributing_bins: [],
+          },
+          features: [],
+        })
       )
     );
     const { container: audContainer } = render(<AuditTabPanel applicationId="APP-AUD1" />);
@@ -270,6 +314,10 @@ describe("Accessibility Checks (axe-core)", () => {
 
     const { container: admContainer } = render(<AdminAuditView />);
     await screen.findByText("Verify audit chain");
+    fireEvent.click(screen.getByRole("button", { name: /Refresh metrics/i }));
+    await screen.findByText("/applications");
+    fireEvent.click(screen.getByRole("button", { name: /Refresh drift/i }));
+    await screen.findByText("calibrated_probability");
     await expectNoAxeViolations(admContainer);
   });
 });

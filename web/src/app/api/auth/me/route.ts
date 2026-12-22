@@ -3,6 +3,7 @@ import { callUpstreamApi } from "@/lib/api-server";
 import {
   buildSafeErrorEnvelope,
   clearSessionCookie,
+  extractVisitorIpFromHeaders,
   sanitizeRequestId,
 } from "@/lib/bff-security";
 import { SESSION_COOKIE_NAME } from "@/lib/constants";
@@ -30,6 +31,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     token,
     timeoutMs: 15_000,
     requestId: reqId,
+    clientIp: extractVisitorIpFromHeaders(request.headers),
   });
 
   if (!upstream.ok) {

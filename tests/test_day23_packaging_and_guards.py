@@ -59,6 +59,14 @@ def test_artifacts_manifest_matches_frozen_hashes_when_models_present() -> None:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     frozen = json.loads(frozen_path.read_text(encoding="utf-8"))
     for key, entry in manifest["artifacts"].items():
+        if key == "drift_reference":
+            ref_model = MODELS_DIR / "drift_reference.json"
+            if ref_model.exists():
+                import hashlib
+
+                assert entry["size_bytes"] == ref_model.stat().st_size
+                assert entry["sha256"] == hashlib.sha256(ref_model.read_bytes()).hexdigest()
+            continue
         assert key in frozen["artifacts"]
         assert entry["sha256"] == frozen["artifacts"][key]["sha256"]
         assert entry["size_bytes"] == frozen["artifacts"][key]["size_bytes"]
@@ -156,7 +164,7 @@ def test_model_dir_bit_identical_probabilities_to_models_dir() -> None:
         )
         out: list[tuple[float, float, str]] = []
         for app in demo_apps:
-            res = score_node({"application": app}, rt)["score"]
+            res = score_node({"form": app, "model_inputs": app.get("model_inputs") or {}}, rt)["score"]
             out.append((res["raw_probability"], res["calibrated_probability"], res["zone"]))
         return out
 

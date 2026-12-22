@@ -1,0 +1,24 @@
+name: Keep Warm (Manual Only)
+
+# Schedule is intentionally commented out to preserve free-tier hours (Render free tier
+# gives 750 hours/month and sleeps after ~15 min idle). Uncomment only if you accept
+# the free-tier hour usage trade-off.
+on:
+  workflow_dispatch:
+  # schedule:
+  #   - cron: "*/14 * * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    name: Ping API & Web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping API /health
+        if: ${{ vars.API_HEALTH_URL != '' }}
+        run: curl -fsS --max-time 60 "${{ vars.API_HEALTH_URL }}"
+      - name: Ping Web Home
+        if: ${{ vars.WEB_HOME_URL != '' }}
+        run: curl -fsS -o /dev/null --max-time 30 "${{ vars.WEB_HOME_URL }}"

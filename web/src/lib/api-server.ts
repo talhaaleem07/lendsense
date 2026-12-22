@@ -1,4 +1,4 @@
-import { getApiBaseUrl } from "@/lib/env.server";
+import { getApiBaseUrl, getApiGatewayKey } from "@/lib/env.server";
 import {
   buildSafeErrorEnvelope,
   mapUpstreamErrorPayload,
@@ -12,6 +12,7 @@ export interface UpstreamCallOptions {
   body?: BodyInit | null;
   timeoutMs?: number;
   requestId?: string | null;
+  clientIp?: string | null;
 }
 
 export interface UpstreamCallResult {
@@ -35,7 +36,16 @@ export async function callUpstreamApi(
   const headers = new Headers(options.headers ?? {});
   headers.delete("cookie");
   headers.delete("Cookie");
+  headers.delete("x-gateway-key");
+  headers.delete("x-client-ip");
   headers.set("X-Request-ID", reqId);
+  const gwKey = getApiGatewayKey();
+  if (gwKey) {
+    headers.set("X-Gateway-Key", gwKey);
+  }
+  if (options.clientIp) {
+    headers.set("X-Client-IP", options.clientIp);
+  }
   if (options.token) {
     headers.set("Authorization", `Bearer ${options.token}`);
   }

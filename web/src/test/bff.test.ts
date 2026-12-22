@@ -250,4 +250,57 @@ describe("BFF Allow-List, Session Cookies, CSRF, and Upstream Proxy Isolation", 
     expect(logged).not.toContain("SHOULD_NOT_APPEAR_IN_LOGS");
     spy.mockRestore();
   });
+
+  it("attaches X-Gateway-Key and sanitized X-Client-IP while stripping spoofed browser headers", async () => {
+    const prevGw = process.env.API_GATEWAY_KEY;
+    process.env.API_GATEWAY_KEY = "test-gateway-key-at-least-32-chars-000";
+
+    let seenGatewayKey: string | null = null;
+    let seenClientIp: string | null = null;
+
+    server.use(
+      http.get(`${UPSTREAM_BASE}/admin/metrics`, ({ request }) => {
+        seenGatewayKey = request.headers.get("x-gateway-key");
+        seenClientIp = request.headers.get("x-client-ip");
+        return HttpResponse.json({
+          process_started_at: "2026-12-20T00:00:00Z",
+          uptime_seconds: 10.5,
+          buffer_capacity: 2000,
+          buffer_size: 1,
+          rate_limited_429_count: 0,
+          resident_memory_mb: null,
+          per_process_note: "Per-process",
+          routes: [],
+          scoring: null,
+        });
+      })
+    );
+
+    try {
+      expect(matchBffRoute("GET", ["admin", "metrics"])).not.toBeNull();
+      expect(matchBffRoute("GET", ["admin", "drift"])).not.toBeNull();
+
+      const req = new NextRequest(`${TEST_ORIGIN}/api/bff/admin/metrics`, {
+        method: "GET",
+        headers: {
+          cookie: `${SESSION_COOKIE_NAME}=fake.jwt.token`,
+          "x-gateway-key": "spoofed-client-gateway-key",
+          "x-client-ip": "1.1.1.1",
+          "x-forwarded-for": "10.0.0.1, 203.0.113.45, 198.51.100.2",
+        },
+      });
+      const res = await bffGet(req, {
+        params: Promise.resolve({ path: ["admin", "metrics"] }),
+      });
+      expect(res.status).toBe(200);
+      expect(seenGatewayKey).toBe("test-gateway-key-at-least-32-chars-000");
+      expect(seenClientIp).toBe("203.0.113.45");
+    } finally {
+      if (prevGw === undefined) {
+        delete process.env.API_GATEWAY_KEY;
+      } else {
+        process.env.API_GATEWAY_KEY = prevGw;
+      }
+    }
+  });
 });

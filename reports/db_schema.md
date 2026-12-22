@@ -196,3 +196,16 @@ Free-tier PaaS hosts wipe container filesystems on restarts, deploys, and horizo
 1. **Uploaded PDFs live in Postgres `bytea` (`documents.content`):** Never retained permanently on local disk. During `/score`, `temp_slip_file()` (`api/storage.py`) writes the PDF bytes to a `UUID4.pdf` path inside registered `UPLOAD_DIR` (`api_uploads/`), runs extraction, and **always unlinks the temporary file in a `finally` block**. Any stale `.pdf` files left behind by an abrupt `SIGKILL` are swept at startup (`sweep_stale_temp_pdfs`).
 2. **Graph Checkpoints live in Postgres (`SchemaPostgresSaver`):** `GET /review` and `POST /decision` resume from `{DB_SCHEMA}.checkpoints` cleanly after process termination (`thread_id == application_id`).
 3. **Auth state & tamper-evident logs live in Postgres:** Account lockouts (`locked_until`), token revocations (`revoked_tokens`), and security/decision audit history (`audit_log`, including each agent run's `audit_record`) survive restarts and container replacement.
+
+---
+
+## 7. Day 24 Migration (`002_monitoring.sql`)
+
+`api/migrations/002_monitoring.sql` adds two tables in `{DB_SCHEMA}`:
+
+| Table | Purpose | Key Constraints | Indexes |
+|---|---|---|---|
+| `daily_usage` | Atomic UTC daily scoring cap counter (`DAILY_SCORE_LIMIT`) | `day DATE PRIMARY KEY`, `score_runs INTEGER NOT NULL CHECK (score_runs >= 0)`, `updated_at TIMESTAMPTZ NOT NULL` | PK `(day)` |
+| `drift_observations` | Per-scoring feature & calibrated probability snapshots for PSI drift (`GET /admin/drift`) | `id TEXT PRIMARY KEY`, `application_id TEXT NOT NULL REFERENCES {SCHEMA}.applications(id) ON DELETE CASCADE`, `calibrated_probability DOUBLE PRECISION NOT NULL CHECK (calibrated_probability >= 0.0 AND calibrated_probability <= 1.0)`, `zone TEXT NOT NULL CHECK (zone IN ('low', 'medium', 'high'))`, `features JSONB NOT NULL` | `idx_{SCHEMA}_drift_obs_created ON (created_at DESC)` |
+
+- `purge_demo_records()` deletes `drift_observations` (cascading or directly) when clearing demo applications, while **preserving `daily_usage`** so resetting demo data cannot bypass the daily LLM quota.

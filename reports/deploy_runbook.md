@@ -1,0 +1,152 @@
+# LendSense Deployment Runbook (Render + Vercel + Neon + Private GitHub Release)
+
+Architecture: **Browser -> Vercel Next.js BFF (`sin1`) -> Render Docker FastAPI (`singapore`, 1 worker) -> Neon Postgres (`ap-southeast-1`, PgBouncer pooled)**.
+
+---
+
+## 0. Prerequisites & Hard Rules
+
+- **NEVER** paste `GEMINI_API_KEY`, `DATABASE_URL`, `JWT_SECRET`, `API_GATEWAY_KEY`, `ARTIFACTS_GITHUB_TOKEN`, or officer passwords into chat, git commits, or screenshots.
+- Keep `DEMO_MODE=true` and `DOCS_ENABLED=false` in production.
+
+---
+
+## 1. Apply `.gitignore` & Commit Code
+
+1. Confirm `git status` shows only intended files (`artifacts/manifest.json`, `artifacts/README.md`, code, workflows, docs) and **NO** weight files (`artifacts/xgb_final.json`, etc. must remain ignored by `artifacts/*` in `.gitignore`) and **NO** `.env`.
+2. Commit and push your repository to GitHub; verify GitHub Actions CI (`ci.yml`) is green.
+
+---
+
+## 2. Generate Drift Reference Locally
+
+```powershell
+.\.venv\Scripts\python.exe -m src.make_drift_reference
+```
+
+Confirm `artifacts/drift_reference.json` (`9,761` B) and `models/drift_reference.json` were created and `artifacts/manifest.json` now includes the `"drift_reference"` entry with matching `size_bytes` and `sha256`.
+
+---
+
+## 3. Create Private Artifacts Repository & Release `v1`
+
+1. Create a **private** GitHub repository (e.g., `<your-user>/lendsense-artifacts`).
+2. Locally verify the SHA-256 of all six files in `artifacts/` against `artifacts/manifest.json` before uploading:
+   ```powershell
+   .\.venv\Scripts\python.exe -c "import hashlib, json; from pathlib import Path; m=json.loads(Path('artifacts/manifest.json').read_text()); [print(k, hashlib.sha256(Path(v['relative_path']).read_bytes()).hexdigest()==v['sha256']) for k,v in m['artifacts'].items()]"
+   ```
+   Expected: `True` for all 6 entries (`xgb_final`, `final_model_meta`, `calibrator_isotonic`, `policy_thresholds`, `categories`, `drift_reference`).
+3. Create Release tag `v1` in the private repo and attach those **exact 6 files** from `artifacts/`.
+
+---
+
+## 4. Create Fine-Grained Read-Only GitHub Token
+
+1. GitHub Settings -> Developer settings -> Personal access tokens -> **Fine-grained tokens** -> Generate new token.
+2. Scope: **Only select repositories** -> `<your-user>/lendsense-artifacts`.
+3. Permissions: **Repository permissions -> Contents -> Read-only**.
+4. Expiration: **90 days** (record the expiry date in your password manager).
+5. Copy the token (`ARTIFACTS_GITHUB_TOKEN`) directly into your password manager / Render env only.
+
+---
+
+## 5. Generate Production Secrets Locally
+
+Run twice (once for `JWT_SECRET`, once for `API_GATEWAY_KEY`) and store both in your password manager:
+
+```powershell
+.\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+---
+
+## 6. Neon Postgres (`ap-southeast-1` Singapore)
+
+1. Confirm `DATABASE_URL` in your local `.env` uses Neon's **pooled** endpoint (`-pooler...aws.neon.tech`) with `sslmode=require`.
+2. Apply migration `002` once on the real `app` schema and verify the audit chain:
+   ```powershell
+   .\.venv\Scripts\python.exe -m api.manage migrate
+   .\.venv\Scripts\python.exe -m api.manage verify-audit
+   ```
+   Expected: `002_monitoring.sql` applied, `Audit chain verified OK`.
+3. Create real officer / senior_officer / admin accounts interactively if not already created:
+   ```powershell
+   .\.venv\Scripts\python.exe -m api.manage create-officer --username <name> --role officer|senior_officer|admin
+   ```
+
+---
+
+## 7. Render Web Service (Singapore, Free, Docker)
+
+1. Create a new **Web Service** from your GitHub repo (or import `render.yaml` Blueprint).
+   - Runtime: **Docker**, Region: **Singapore**, Plan: **Free**, Dockerfile Path: `./Dockerfile`, Health Check Path: `/health`, Instances: `1`.
+   - Under Settings -> Build & Deploy, set **Auto-Deploy** to **After CI Checks Pass** (or Manual).
+2. Set the secret & deployment env vars (`sync: false` in `render.yaml`):
+   - `DATABASE_URL` (Neon pooled URL)
+   - `GEMINI_API_KEY`
+   - `JWT_SECRET` (from Step 5)
+   - `API_GATEWAY_KEY` (from Step 5)
+   - `ARTIFACTS_GITHUB_TOKEN` (from Step 4)
+   - `ARTIFACTS_GITHUB_REPO` (`<your-user>/lendsense-artifacts`)
+   - `CORS_ORIGINS` (your Vercel URL, e.g. `https://<your-app>.vercel.app`)
+   - Confirm non-secret defaults match `render.yaml` (`MODEL_DIR=/tmp/artifacts`, `ARTIFACTS_SOURCE=github_release`, `ARTIFACTS_RELEASE_TAG=v1`, `REQUIRE_GATEWAY_KEY=true`, `TRUST_PROXY=true`, `WEB_CONCURRENCY=1`, `DAILY_SCORE_LIMIT=100`).
+3. Deploy and watch logs for `artifacts_ready downloaded=6 skipped_valid=0 missing_optional=0` (no secrets logged).
+4. Verify `GET https://<render-url>/health` returns HTTP `200` with `"status": "ok"`, `"model_loaded": true`, `"artifacts_verified": true`.
+
+---
+
+## 8. Vercel Web App
+
+1. Import the same GitHub repo on Vercel with **Root Directory: `web`**, Framework: **Next.js**.
+2. Set **Server-Only** Environment Variables (Production):
+   - `API_BASE_URL` = `https://<render-url>` (no trailing slash)
+   - `API_GATEWAY_KEY` = exact same value as Render `API_GATEWAY_KEY` (from Step 5)
+3. Deploy and confirm `web/vercel.json` targets `sin1` (Singapore). Verify the live `/login` page loads over HTTPS and sets `HttpOnly; Secure; SameSite=Strict` cookies on login.
+
+---
+
+## 9. Post-Deploy Verification
+
+From your laptop (never commit or paste env values):
+
+```powershell
+$env:WEB_URL="https://<your-app>.vercel.app"
+$env:API_URL="https://<your-api>.onrender.com"
+$env:CHECK_USERNAME="<test-officer-username>"
+$env:CHECK_PASSWORD="<test-officer-password>"
+.\.venv\Scripts\python.exe scripts\post_deploy_check.py --write-report
+```
+
+---
+
+## 10. Operations, Rotation & Shutdown
+
+- **Token expiry:** Rotate `ARTIFACTS_GITHUB_TOKEN` before its 90-day expiry in GitHub + Render env.
+- **Rotate `JWT_SECRET`:** Update in Render env and redeploy — **all existing officer JWT sessions are immediately invalidated**.
+- **Rotate `API_GATEWAY_KEY`:** Update simultaneously in Render env and Vercel env and redeploy both.
+- **Purge demo data:** `.\.venv\Scripts\python.exe -m api.manage purge-demo-data --yes-i-am-sure` (preserves `officers`, `audit_log`, `daily_usage`, `schema_migrations`, `public.policy_rules`).
+- **Take demo offline quickly:** Suspend the Render web service or set `DAILY_SCORE_LIMIT=0` / rotate `API_GATEWAY_KEY`.
+- **Keepwarm trade-off:** `.github/workflows/keepwarm.yml` is manual-only (`workflow_dispatch`). Enabling a 14-minute cron would consume ~720+ Render free-tier hours/month (Render free tier grants 750 hours/month across all services).
+
+---
+
+## 11. Troubleshooting
+
+| Symptom | Likely Cause | Fix |
+|---|---|---|
+| Cold start takes >90 s | Render free-tier spin-up + 6 artifact downloads + Neon wake | `ServerWaking` retries for 150 s; click **Check now** / **Retry**. |
+| `/health` returns `status: "degraded"` | Missing/wrong asset in release `v1` or `ARTIFACTS_GITHUB_TOKEN` expired | Check Render logs for `artifacts_fetch_degraded`; verify release `v1` files & token. |
+| `403 gateway_required` from BFF | `API_GATEWAY_KEY` mismatch between Vercel and Render | Re-copy `API_GATEWAY_KEY` to both and redeploy. |
+| `429` login lockout for all users | `REQUIRE_GATEWAY_KEY` false or `X-Client-IP` not trusted | Confirm `REQUIRE_GATEWAY_KEY=true` on Render and Vercel BFF sends `X-Client-IP`. |
+| Neon connection error / timeout | Neon free-tier compute auto-suspended | Retry after 3–5 s; verify pooled (`-pooler`) `DATABASE_URL`. |
+| Gemini `429` / template fallback | Free-tier Gemini quota hit | Template memo fallback still completes scoring cleanly. |
+| CSP script error in browser | Missing nonce on custom script | Verify `web/src/proxy.ts` is active and no inline `<script>` lacks `nonce`. |
+
+---
+
+## 12. UNVERIFIED ASSUMPTIONS (Render / Vercel)
+
+1. **Render Blueprint (`render.yaml`) `autoDeploy: false` + "After CI Checks Pass":** Verified `type: web`, `runtime: docker`, `region: singapore`, `plan: free`, `sync: false` from Render docs; the exact UI toggle name for gating Render auto-deploy on GitHub Actions CI is assumed to be configured in the Render dashboard.
+2. **Render Singapore free-tier cold-start & artifact download latency:** Exact end-to-end wake + GitHub Release download duration on Render free CPU (`0.1` vCPU) cannot be measured offline and is unverified until Step 9 runs.
+3. **Vercel `sin1` region on Hobby plan:** Vercel Hobby docs confirm single-region selection and `regions: ["sin1"]` in `vercel.json`; whether your specific Vercel account/plan honours `sin1` without project-settings override should be verified in Vercel Project Settings -> Functions after import.
+4. **Vercel Fluid Compute `maxDuration: 60`:** Verified Hobby Fluid compute supports up to `300 s`, and `src/app/api/bff/[...path]/route.ts` exports `maxDuration = 60`; actual upstream timeout behaviour under Render cold-start is unverified until Step 9.

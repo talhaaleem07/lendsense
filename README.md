@@ -63,6 +63,7 @@ An AI-assisted loan underwriting prototype that verifies applicant documents, pr
 - **Day 22b:** Configured Playwright to use the pre-installed Microsoft Edge (`159.0.4402.55`) via `E2E_BROWSER_CHANNEL` (`msedge` default, `chrome` fallback; no browser download required), fixed 2 real UI recovery/polling issues uncovered by the browser (`SsrWakingRecovery.tsx` initial-probe refresh and `ApplicationDetailView.tsx` in-flight poll + transient-503 guard with a Vitest regression test -> `33/33`), passed all 4 real-stack Edge E2E specs (`7.5 m` in temporary schema `smoke_d0ba5b1cbc15`), and captured all 14 verified screenshots in `reports/ui/` (`reports/e2e_report.md`).
 
 - **Day 23:** Added offline test network guard (`tests/conftest.py`), Ruff config (`ruff.toml`, `0` errors on `api/` & `tests/`), coverage & matrix reports (`reports/coverage_summary.md`, `reports/test_matrix.md`), `artifacts/` bundle (`manifest.json` + `MODEL_DIR` parity tests), multi-stage `Dockerfile` / `web/Dockerfile` / `.dockerignore` / local-trial `docker-compose.yml`, repository hygiene & `pip-audit` (`scripts/ci_hygiene.py`), and GitHub Actions CI (`.github/workflows/ci.yml`, `actionlint` clean); Docker build validated statically (no local Docker daemon).
+- **Day 24:** Hardened deployment & monitoring (`render.yaml`, `web/vercel.json`, `.github/workflows/keepwarm.yml`, `api/artifacts_fetch.py` private GitHub Release Option B, `X-Gateway-Key` + `X-Client-IP` BFF protection, `150 s` `ServerWaking`, migration `002_monitoring.sql`, `DAILY_SCORE_LIMIT`, `GET /admin/metrics`, `src/make_drift_reference.py` + `GET /admin/drift`, `reports/drift_demo.md`, `reports/monitoring_design.md`, `reports/deploy_runbook.md`, and `scripts/post_deploy_check.py`).
 
 ## Known Limitations
 
@@ -170,3 +171,9 @@ docker run --rm -p 127.0.0.1:8000:8000 -e ALLOW_DEGRADED=1 -e REPOSITORY_BACKEND
 # Full local stack trial (reads credentials from local .env):
 docker compose up --build
 ```
+
+## Deployment & Live Demo (Day 24)
+
+- **Architecture:** Vercel Singapore (`sin1`, Next.js BFF in `web/vercel.json`) → Render Singapore free-tier Docker API (`render.yaml`, single worker, `X-Gateway-Key` + `X-Client-IP`) → Neon Singapore Postgres (`app` schema + `public.policy_rules`), with private GitHub Release model artifacts fetched at startup (`api/artifacts_fetch.py`).
+- **Live Demo URL:** _Not yet deployed — see [reports/deploy_runbook.md](reports/deploy_runbook.md) for the step-by-step Neon/Render/Vercel setup and [scripts/post_deploy_check.py](scripts/post_deploy_check.py) for post-deploy verification._
+- **Monitoring & Drift:** See [reports/monitoring_design.md](reports/monitoring_design.md) and [reports/drift_demo.md](reports/drift_demo.md).

@@ -287,4 +287,112 @@ describe("AuditTabPanel, Detail Timeline Enrichment, and AdminAuditView", () => 
     expect(screen.getByText((_, el) => el?.textContent === "You can try again in 12 seconds.")).toBeInTheDocument();
     expect(btn).toBeDisabled();
   });
+
+  it("renders AdminAuditView monitoring latency metrics and PSI drift states", async () => {
+    let driftCall = 0;
+    server.use(
+      http.get("*/api/bff/admin/metrics", () =>
+        HttpResponse.json({
+          scope_note: "Per-process ring buffer.",
+          process_started_at: "2026-12-20T00:00:00Z",
+          uptime_seconds: 123.4,
+          resident_memory_mb: 182.5,
+          buffer_size: 45,
+          rate_limited_429_count: 2,
+          scoring_duration_ms: {
+            count: 10,
+            p50_ms: 420.5,
+            p95_ms: 890.0,
+            p99_ms: 950.2,
+          },
+          routes: [
+            {
+              route: "/applications/{application_id}/score",
+              count: 10,
+              error_count: 1,
+              error_rate: 0.1,
+              p50_ms: 420.5,
+              p95_ms: 890.0,
+              p99_ms: 950.2,
+            },
+          ],
+        })
+      ),
+      http.get("*/api/bff/admin/drift", () => {
+        driftCall += 1;
+        if (driftCall === 1) {
+          return HttpResponse.json({
+            status: "reference_unavailable",
+            message: "Drift reference file is absent.",
+            sample_size: 0,
+            min_samples: 20,
+            warn_threshold: 0.1,
+            alert_threshold: 0.25,
+            policy_rule_id: "R-11.1",
+            demo_caveat: "Demo applicants supply partial features.",
+            zone_mix: null,
+            score_drift: null,
+            features: [],
+          });
+        }
+        return HttpResponse.json({
+          status: "alert",
+          message: "One or more monitored distributions exceed alert threshold.",
+          sample_size: 30,
+          min_samples: 20,
+          warn_threshold: 0.1,
+          alert_threshold: 0.25,
+          policy_rule_id: "R-11.1",
+          demo_caveat: "Demo applicants supply partial features.",
+          zone_mix: null,
+          score_drift: {
+            name: "calibrated_probability",
+            psi: 0.3125,
+            status: "alert",
+            sample_size: 30,
+            missing_count: 0,
+            top_contributing_bins: [],
+          },
+          features: [
+            {
+              name: "EXT_SOURCE_2",
+              psi: 0.142,
+              status: "warn",
+              sample_size: 30,
+              missing_count: 0,
+              top_contributing_bins: [],
+            },
+            {
+              name: "AMT_CREDIT",
+              psi: 0.031,
+              status: "ok",
+              sample_size: 30,
+              missing_count: 0,
+              top_contributing_bins: [],
+            },
+          ],
+        });
+      })
+    );
+
+    render(<AdminAuditView />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Refresh metrics/i }));
+    expect(await screen.findByText("/applications/{application_id}/score")).toBeInTheDocument();
+    expect(screen.getByText("123.4 s")).toBeInTheDocument();
+    expect(screen.getByText("182.5 MB")).toBeInTheDocument();
+
+    const driftBtn = screen.getByRole("button", { name: /Refresh drift/i });
+    fireEvent.click(driftBtn);
+    expect(await screen.findByText(/Drift reference file is absent\./i)).toBeInTheDocument();
+
+    fireEvent.click(driftBtn);
+    expect(await screen.findByText("calibrated_probability")).toBeInTheDocument();
+    expect(screen.getByText("0.3125")).toBeInTheDocument();
+    expect(screen.getByText("EXT_SOURCE_2")).toBeInTheDocument();
+    expect(screen.getByText("AMT_CREDIT")).toBeInTheDocument();
+    expect(screen.getByText("Alert")).toBeInTheDocument();
+    expect(screen.getByText("Watch")).toBeInTheDocument();
+    expect(screen.getByText("OK")).toBeInTheDocument();
+  });
 });

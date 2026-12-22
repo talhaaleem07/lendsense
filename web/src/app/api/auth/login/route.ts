@@ -3,6 +3,7 @@ import { callUpstreamApi } from "@/lib/api-server";
 import {
   applySessionCookie,
   buildSafeErrorEnvelope,
+  extractVisitorIpFromHeaders,
   sanitizeRequestId,
   validateCsrfRequest,
 } from "@/lib/bff-security";
@@ -57,6 +58,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     body: JSON.stringify(parsedInput.data),
     timeoutMs: 30_000,
     requestId: reqId,
+    clientIp: extractVisitorIpFromHeaders(request.headers),
   });
 
   if (!upstream.ok) {

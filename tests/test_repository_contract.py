@@ -571,7 +571,97 @@ def test_postgres_migrations_constraints_concurrency_audit_checkpointer_and_purg
             finally:
                 cp_pool2.close()
 
-            # 7. purge-demo-data deletes apps/docs/scores/decisions/checkpoints, keeps officers/audit/policy_rules
+            # 7. purge-demo-data deletes apps/docs/scores/decisions/checkpoints/drift_observations, keeps officers/audit/daily_usage/policy_rules
+            from datetime import datetime, timezone
+            from api.errors import DailyQuotaReachedError
+            from api.repository import DriftObservationRecord
+
+            repo.claim_for_scoring(app.application_id)
+            repo.save_score_result(
+                app.application_id,
+                ScoreRecord(
+                    score_id="SCR-DB1",
+                    application_id=app.application_id,
+                    document_id="DOC-DB1",
+                    document_version=0,
+                    document_sha256="c" * 64,
+                    graph_thread_id=app.application_id,
+                    is_current=True,
+                    payload={"calibrated_probability": 0.14, "zone": "medium"},
+                    model_hash="h" * 64,
+                    policy_version="v1.1",
+                    thresholds={"t_low": 0.132, "t_high": 0.290},
+                    scored_at=utc_now_iso(),
+                ),
+                new_status="pending_review",
+            )
+            repo.save_drift_observation(
+                DriftObservationRecord(
+                    observation_id="DRF-TEST0001",
+                    application_id=app.application_id,
+                    score_result_id="SCR-DB1",
+                    created_at=utc_now_iso(),
+                    calibrated_probability=0.14,
+                    zone="medium",
+                    inputs={"EXT_SOURCE_2": 0.55},
+                )
+            )
+            assert len(repo.list_drift_observations()) == 1
+
+            # Concurrent daily_usage atomic cap test (daily_limit=1 across 2 threads)
+            for idx in (1, 2):
+                c_app = ApplicationRecord(
+                    application_id=f"APP-CAP{idx}",
+                    status="received",
+                    full_name="Cap Applicant",
+                    employer_name="Demo Co",
+                    designation="Dev",
+                    employment_years=2.0,
+                    declared_monthly_income=80_000,
+                    requested_loan_amount=300_000,
+                    loan_term_months=24,
+                    model_inputs={"ext_source_1": 0.5},
+                    client_reference=None,
+                    created_by=off1.id,
+                    created_at=now,
+                    updated_at=now,
+                )
+                repo.create_application(c_app)
+                repo.add_document(
+                    c_app.application_id,
+                    DocumentRecord(
+                        document_id=f"DOC-CAP{idx}",
+                        application_id=c_app.application_id,
+                        version=1,
+                        original_filename="c.pdf",
+                        content_type="application/pdf",
+                        size_bytes=len(pdf_bytes),
+                        sha256="c" * 64,
+                        page_count=1,
+                        demo_marker_verified=True,
+                        uploaded_at=utc_now_iso(),
+                        content=pdf_bytes,
+                        uploaded_by=off1.id,
+                    ),
+                )
+            today_dt = datetime.now(timezone.utc)
+            today_utc = today_dt.date()
+
+            def _try_cap_claim(aid: str) -> str:
+                try:
+                    repo.claim_for_scoring(aid, daily_limit=1, now=today_dt)
+                    return "ok"
+                except DailyQuotaReachedError:
+                    return "quota"
+
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                cap_outcomes = list(ex.map(_try_cap_claim, ["APP-CAP1", "APP-CAP2"]))
+            assert sorted(cap_outcomes) == ["ok", "quota"]
+
+            # Re-running run_migrations is idempotent
+            res_again = run_migrations(db_url=db_url, schema=schema, setup_checkpointer=True)
+            assert res_again["applied_now"] == []
+
             purged = purge_demo_records(
                 repo,
                 demo_mode=True,
@@ -581,6 +671,10 @@ def test_postgres_migrations_constraints_concurrency_audit_checkpointer_and_purg
             )
             assert app.application_id in purged
             assert repo.get_application(app.application_id) is None
+            assert len(repo.list_drift_observations()) == 0
+            with pool.connection() as conn:
+                du_row = conn.execute(f"SELECT score_runs FROM {schema}.daily_usage WHERE day = %s", (today_utc,)).fetchone()
+                assert du_row is not None and int(du_row["score_runs"]) == 1
             assert len(repo.list_officers()) == 2
             assert len(repo.list_audit_events()) > 0
             with pool.connection() as conn:

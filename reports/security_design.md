@@ -84,3 +84,17 @@ Roles allowed: `officer`, `senior_officer`, `admin`. Enforcement lives centrally
 2. **No Refresh Tokens / MFA / Self-Service Password Reset:** Officers re-authenticate via `/auth/login` when the 30-minute JWT expires; accounts and password resets are managed offline by admins via `python -m api.manage`.
 3. **Per-Process Rate Limiter & Scoring Semaphore:** `SlidingWindowRateLimiter` and `asyncio.Semaphore` reside in process memory; if `WEB_CONCURRENCY > 1` is enabled under `CHECKPOINT_BACKEND=postgres`, effective limits multiply by worker count (logged as a startup warning). Shared Redis rate limiting is out of scope for Day 20.
 4. **Fictional Demo Scope Only:** `DEMO_MODE=true` remains active for this prototype; real borrower PII, live KYC/credit-bureau APIs, and production financial traffic are not permitted.
+
+---
+
+## Day 24 Deployment Hardening (Gateway Key, Client IP Forwarding, Private Artifacts)
+
+1. **BFF-to-API Shared Gateway Key (`API_GATEWAY_KEY`, `REQUIRE_GATEWAY_KEY`):**
+   - When `REQUIRE_GATEWAY_KEY=true`, `API_GATEWAY_KEY` must be at least 32 characters or startup fails fast.
+   - `RequestIDLoggingMiddleware` verifies `X-Gateway-Key` via `hmac.compare_digest` on every route except `GET /health`. Missing or mismatched keys receive `403 gateway_required` without revealing key proximity and emit a `gateway_rejected` warning log (no secret/header values).
+2. **Anti-Spoofing Visitor IP (`X-Client-IP`):**
+   - The Next.js BFF (`web/src/lib/bff-security.ts` & `api-server.ts`) strips any browser-supplied `x-gateway-key` or `x-client-ip` headers, extracts the leftmost valid public IP from `x-forwarded-for` (or `x-real-ip`), and attaches `X-Gateway-Key` and `X-Client-IP` on upstream requests.
+   - `api/ratelimit.py` trusts `X-Client-IP` **only** when `X-Gateway-Key` has been verified; otherwise it falls back to socket/proxy rules so callers cannot spoof rate-limit buckets.
+3. **Private Release Artifact Fetch (`api/artifacts_fetch.py`):**
+   - When `ARTIFACTS_SOURCE=github_release`, missing/unverified artifacts are fetched from a private GitHub Release at startup using `ARTIFACTS_GITHUB_TOKEN` (never logged or included in exceptions), verified against the **committed** `artifacts/manifest.json` (never a downloaded manifest), and `Authorization` is stripped on cross-host `302` redirects before downloading from GitHub's asset CDN.
+4. **Secret Redaction:** `API_GATEWAY_KEY` and `ARTIFACTS_GITHUB_TOKEN` are registered in `scrub_sensitive_text()` (`api/errors.py`).

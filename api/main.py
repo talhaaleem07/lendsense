@@ -25,6 +25,12 @@ from agent.params import DEFAULT_APPLICATION_DATE
 from api import API_VERSION
 from api.audit import hash_client_ip, verify_audit_chain
 from api.config import Settings, load_settings
+from api.monitoring import (
+    PSI_ALERT_THRESHOLD,
+    PSI_WARN_THRESHOLD,
+    compute_drift_report,
+    extract_monitored_drift_inputs,
+)
 from api.deps import (
     AppServices,
     ServiceOverrides,
@@ -58,6 +64,7 @@ from api.repository import (
     ApplicationRecord,
     DecisionRecord,
     DocumentRecord,
+    DriftObservationRecord,
     Repository,
     ScoreRecord,
     _as_utc_dt,
@@ -787,6 +794,40 @@ def _persist_score_success(
         scored_at=payload_dict["scored_at"],
     )
     repo.save_score_result(app.application_id, score_rec, new_status="pending_review")
+
+    trace_items = [t for t in (graph_result.get("trace") or []) if isinstance(t, dict)]
+    node_timings = {
+        str(t.get("node")): float(t["duration_ms"])
+        for t in trace_items
+        if t.get("node") and t.get("duration_ms") is not None
+    }
+    total_duration_ms = round(sum(node_timings.values()), 2)
+    if total_duration_ms > 0.0 and getattr(svc, "latency_metrics", None) is not None:
+        svc.latency_metrics.record_score_duration(total_duration_ms)
+
+    cal_prob = payload_dict.get("calibrated_probability")
+    zone_str = str(payload_dict.get("zone") or "")
+    if cal_prob is not None and zone_str in ("low", "medium", "high"):
+        drift_inputs = extract_monitored_drift_inputs(
+            model_inputs=app.model_inputs,
+            requested_loan_amount=app.requested_loan_amount,
+            declared_monthly_income=app.declared_monthly_income,
+            verified_net_salary=payload_dict.get("verified_net_salary"),
+            loan_term_months=app.loan_term_months,
+            employment_years=app.employment_years,
+        )
+        repo.save_drift_observation(
+            DriftObservationRecord(
+                observation_id=f"DRF-{uuid.uuid4().hex[:12].upper()}",
+                application_id=app.application_id,
+                score_result_id=score_rec.score_id,
+                created_at=payload_dict["scored_at"],
+                calibrated_probability=float(cal_prob),
+                zone=zone_str,
+                inputs=drift_inputs,
+            )
+        )
+
     repo.append_audit_event(
         actor=actor,
         action="score_run",
@@ -803,6 +844,8 @@ def _persist_score_success(
             "flags": [f["flag"] for f in (payload_dict.get("flags") or [])],
             "recommendation": payload_dict.get("recommendation"),
             "requires_second_review": payload_dict.get("requires_second_review"),
+            "duration_ms": total_duration_ms,
+            "node_timings": node_timings,
         },
         ts=svc.now_dt(),
     )
@@ -902,7 +945,11 @@ def create_app(
         allow_headers=["Content-Type", "X-Request-ID", "Authorization"],
         expose_headers=["X-Request-ID", "X-Cache", "Retry-After"],
     )
-    app_instance.add_middleware(RequestIDLoggingMiddleware)
+    app_instance.add_middleware(
+        RequestIDLoggingMiddleware,
+        require_gateway_key=cfg.require_gateway_key,
+        api_gateway_key=cfg.api_gateway_key,
+    )
     register_exception_handlers(app_instance)
 
     # ------------------------------------------------------------------
@@ -944,7 +991,11 @@ def create_app(
         svc: AppServices = Depends(get_services),
         repo: Repository = Depends(get_repository),
     ) -> LoginResponse:
-        client_ip = extract_client_ip(request, trust_proxy=svc.settings.trust_proxy)
+        client_ip = extract_client_ip(
+            request,
+            trust_proxy=svc.settings.trust_proxy,
+            gateway_verified=bool(getattr(request.state, "gateway_verified", False)),
+        )
         ip_hmac = hash_client_ip(client_ip, svc.settings.jwt_secret)
         req_id = get_current_request_id()
         now_dt = svc.now_dt()
@@ -1397,7 +1448,12 @@ def create_app(
                 return ScoreResult(**existing_score.payload)
 
         claimed_app, prev_status = repo.claim_for_scoring(
-            application_id, allow_rescore=force, now=svc.now_dt()
+            application_id,
+            allow_rescore=force,
+            now=svc.now_dt(),
+            daily_limit=svc.settings.daily_score_limit,
+            actor=current.officer_id,
+            request_id=req_id,
         )
         cancel_event = threading.Event()
         thread_id = application_id
@@ -1882,6 +1938,43 @@ def create_app(
             total_entries=len(events),
             broken_seq=broken_seq,
             message=message,
+        )
+
+    @app_instance.get(
+        "/admin/metrics",
+        tags=["Admin"],
+    )
+    async def admin_metrics_endpoint(
+        _admin: AuthenticatedOfficer = Depends(require_admin),
+        svc: AppServices = Depends(get_services),
+    ) -> dict[str, Any]:
+        uptime = float(svc.mono_clock()) - float(svc.process_started_mono)
+        return svc.latency_metrics.snapshot(uptime_seconds=uptime)
+
+    @app_instance.get(
+        "/admin/drift",
+        tags=["Admin"],
+    )
+    async def admin_drift_endpoint(
+        _admin: AuthenticatedOfficer = Depends(require_admin),
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> dict[str, Any]:
+        obs_rows = repo.list_drift_observations()
+        observations = [
+            {
+                "calibrated_probability": o.calibrated_probability,
+                "zone": o.zone,
+                "inputs": o.inputs,
+            }
+            for o in obs_rows
+        ]
+        return compute_drift_report(
+            reference=svc.drift_reference,
+            observations=observations,
+            min_samples=svc.settings.drift_min_samples,
+            warn_threshold=PSI_WARN_THRESHOLD,
+            alert_threshold=PSI_ALERT_THRESHOLD,
         )
 
     # ------------------------------------------------------------------

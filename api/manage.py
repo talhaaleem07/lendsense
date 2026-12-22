@@ -12,9 +12,15 @@ import uuid
 from dotenv import load_dotenv
 
 from api.audit import verify_audit_chain
-from api.config import DEFAULT_ENV_PATH
+from api.config import DEFAULT_ENV_PATH, PROJECT_ROOT
 from api.db import SchemaPostgresSaver, create_app_pool, create_checkpoint_pool
 from api.migrations_runner import run_migrations, validate_schema_name
+from api.monitoring import (
+    PSI_ALERT_THRESHOLD,
+    PSI_WARN_THRESHOLD,
+    compute_drift_report,
+    load_drift_reference,
+)
 from api.repository import OfficerRecord, PostgresRepository, utc_now_iso
 from api.security import VALID_ROLES, hash_password, validate_password_policy
 from src.policy_store import load_database_url
@@ -144,6 +150,8 @@ def main(argv: list[str] | None = None) -> int:
     p_purge = sub.add_parser("purge-demo-data", help="Purge demo applications/docs/scores/decisions/checkpoints.")
     p_purge.add_argument("--yes-i-am-sure", action="store_true", help="Explicit confirmation flag.")
 
+    sub.add_parser("drift-report", help="Print PSI drift report for stored drift_observations (no PII).")
+
     args = parser.parse_args(argv)
     schema = validate_schema_name(args.schema)
     db_url = load_database_url(env_path=DEFAULT_ENV_PATH)
@@ -232,6 +240,36 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             print(f"BROKEN at seq={broken_seq}: {msg}", file=sys.stderr)
             return 1
+
+        if args.command == "drift-report":
+            obs_rows = repo.list_drift_observations()
+            observations = [
+                {
+                    "calibrated_probability": o.calibrated_probability,
+                    "zone": o.zone,
+                    "inputs": o.inputs,
+                }
+                for o in obs_rows
+            ]
+            raw_md = os.getenv("MODEL_DIR", "").strip()
+            model_dir = (PROJECT_ROOT / raw_md).resolve() if raw_md else None
+            min_samples = int(os.getenv("DRIFT_MIN_SAMPLES", "30"))
+            report = compute_drift_report(
+                reference=load_drift_reference(model_dir, PROJECT_ROOT),
+                observations=observations,
+                min_samples=min_samples,
+                warn_threshold=PSI_WARN_THRESHOLD,
+                alert_threshold=PSI_ALERT_THRESHOLD,
+            )
+            print(f"Drift status: {report['status']} (samples={report['sample_size']}, min={report['min_samples']})")
+            print(f"Policy: {report['policy_rule_id']} warn>={report['warn_threshold']} alert>={report['alert_threshold']}")
+            print(f"Note: {report['demo_caveat']}")
+            if report.get("score_drift"):
+                sd = report["score_drift"]
+                print(f"  {'calibrated_probability':28s} PSI={sd['psi']:7.4f} status={sd['status']} n={sd['sample_size']}")
+            for f in report.get("features") or []:
+                print(f"  {f['name']:28s} PSI={f['psi']:7.4f} status={f['status']} n={f['sample_size']} missing={f['missing_count']}")
+            return 0
 
         if args.command == "purge-demo-data":
             demo_mode = os.getenv("DEMO_MODE", "true").strip().lower() in _TRUE_VALUES

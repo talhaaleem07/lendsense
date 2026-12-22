@@ -102,14 +102,25 @@ def _is_valid_ip(candidate: str) -> bool:
         return False
 
 
-def extract_client_ip(request: Request, *, trust_proxy: bool = False) -> str:
-    """Resolve client IP from socket address, or right-most untrusted X-Forwarded-For hop.
+def extract_client_ip(
+    request: Request,
+    *,
+    trust_proxy: bool = False,
+    gateway_verified: bool = False,
+) -> str:
+    """Resolve client IP for rate limiting.
 
-    When TRUST_PROXY is False (default), X-Forwarded-For is ignored completely so callers
-    cannot spoof rate-limit keys. When TRUST_PROXY is True (e.g. behind a single trusted
-    reverse proxy that appends the peer IP on the right), the right-most valid IP in
-    X-Forwarded-For is used rather than the spoofable left-most entry.
+    - When ``gateway_verified`` is True (request carried a valid ``X-Gateway-Key`` from
+      the trusted BFF), ``X-Client-IP`` is used if valid so visitors do not share one
+      egress IP bucket. Callers without the valid key can never choose ``X-Client-IP``.
+    - Otherwise, when ``trust_proxy`` is False (default), X-Forwarded-For is ignored.
+    - When ``trust_proxy`` is True, the right-most valid IP in X-Forwarded-For is used.
     """
+    if gateway_verified:
+        forwarded_client = request.headers.get("x-client-ip", "").strip()
+        if forwarded_client and _is_valid_ip(forwarded_client):
+            return forwarded_client
+
     socket_ip = request.client.host if request.client and request.client.host else "unknown"
     if not trust_proxy:
         return socket_ip

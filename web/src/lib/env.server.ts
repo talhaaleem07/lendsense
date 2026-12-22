@@ -20,3 +20,15 @@ export function getApiBaseUrl(): string {
   }
   return parsed.toString().replace(/\/+$/, "");
 }
+
+/**
+ * Server-only helper returning the shared API gateway key (optional in local dev).
+ * Never exposed to browser bundles or client responses.
+ */
+export function getApiGatewayKey(): string | null {
+  if (typeof window !== "undefined") {
+    throw new Error("getApiGatewayKey() is server-only and must never run in the browser.");
+  }
+  const raw = (process.env.API_GATEWAY_KEY ?? "").trim();
+  return raw ? raw : null;
+}

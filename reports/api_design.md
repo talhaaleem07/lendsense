@@ -198,3 +198,15 @@ Both are derived from the graph output already persisted; the risk probability f
 - When `MODEL_DIR` is **set** (e.g., `MODEL_DIR=/app/artifacts` in Docker / Render), the five inference files (`xgb_final.json`, `final_model_meta.json`, `calibrator_isotonic.joblib`, `policy_thresholds.json`, `categories.json`) load from `MODEL_DIR`, and startup verification (`verify_frozen_artifacts`) checks their SHA-256 digests against `MODEL_DIR/manifest.json` instead of `models/frozen_hashes.json` (failing fast unless `ALLOW_DEGRADED=1`).
 - `agent/inference.py` exposes `resolve_model_dir()` and `get_model_artifact_path()` as a single resolution helper.
 - Verified in `tests/test_day23_packaging_and_guards.py`: `artifacts/` produces bit-identical raw/calibrated probabilities and zones to `models/` across 3 fictional demo applicants, and tampered or missing files in `MODEL_DIR` are rejected.
+
+---
+
+## Day 24 Deployment & Monitoring Additions
+
+- **Private Artifact Fetch (`api/artifacts_fetch.py`):** Supports `ARTIFACTS_SOURCE=github_release` (`ARTIFACTS_GITHUB_REPO`, `ARTIFACTS_RELEASE_TAG`, `ARTIFACTS_GITHUB_TOKEN`, `ARTIFACTS_DIR`, `ARTIFACTS_MAX_BYTES`), verifying downloaded weights against the committed `artifacts/manifest.json`. `drift_reference.json` is optional (its absence only disables PSI drift scoring cleanly).
+- **Gateway Auth & Visitor IP (`api/errors.py`, `api/ratelimit.py`):** `REQUIRE_GATEWAY_KEY=true` enforces `X-Gateway-Key` on all routes except `GET /health` (`403 gateway_required`); `X-Client-IP` is trusted for rate-limit buckets only when `X-Gateway-Key` is valid.
+- **Daily Scoring Cap (`DAILY_SCORE_LIMIT`, default `100`):** Atomic UTC day counter in `daily_usage`; returns `429 daily_quota_reached` when exhausted (cached `X-Cache: hit` responses remain exempt).
+- **Admin Monitoring Endpoints (admin role only):**
+  - `GET /admin/metrics`: per-process ring buffer (last `2000` non-`/health` requests) returning route-template `count`, `error_rate`, `p50_ms`/`p95_ms`/`p99_ms`, `rate_limited_429_count`, `resident_memory_mb` (Linux `/proc/self/status`), and `score_run` node/total timing percentiles.
+  - `GET /admin/drift`: computes Population Stability Index (PSI) across `15` mapped numeric inputs + `calibrated_probability` against `drift_reference.json` using Policy `R-11.1` (`watch >= 0.10`, `alert >= 0.25`) with `DRIFT_MIN_SAMPLES` (default `20`).
+- **Offline Drift CLI (`python -m api.manage drift-report`):** Evaluates `100` demo applicants from `demo/applications.json` and writes `reports/drift_demo.md`.

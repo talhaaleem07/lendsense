@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/Button";
 
 export type ServerPhase = "unknown" | "ready" | "waking" | "failed";
 
-const DEFAULT_MAX_WAIT_MS = 90_000;
+const DEFAULT_MAX_WAIT_MS = 150_000;
 const BACKOFF_SCHEDULE_MS = [2_000, 4_000, 6_000, 8_000, 10_000];
 
 interface ServerStatusContextValue {
@@ -67,7 +67,7 @@ export function ServerWakingPanel({
             />
             <div>
               <p className="text-sm font-semibold">
-                The demo server is waking up (about 20 seconds)
+                The demo server is waking up and may take up to two minutes on the free tier
               </p>
               <p className="mt-0.5 text-xs text-blue-900">
                 Free-tier API hosts sleep after idle periods. Retrying automatically (attempt{" "}
