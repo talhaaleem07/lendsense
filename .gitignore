@@ -6,3 +6,7 @@ __pycache__/
 .pytest_cache/
 mlruns/
 api_uploads/
+
+artifacts/*
+!artifacts/manifest.json
+!artifacts/README.md

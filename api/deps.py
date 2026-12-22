@@ -47,7 +47,6 @@ from api.repository import (
 )
 from api.security import (
     AuthenticatedOfficer,
-    ForbiddenError,
     RevocationCache,
     UnauthorizedError,
     decode_access_token,

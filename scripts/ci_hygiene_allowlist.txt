@@ -1,0 +1,18 @@
+# Documented dummy/placeholder literals allowed in repo hygiene checks.
+# One literal substring per line; blank lines and # comments are ignored.
+postgresql://USER:PASSWORD@HOST/DATABASE
+postgresql://user:pass@localhost
+postgresql://postgres:ci_only_postgres@
+postgresql://u:p@
+postgresql://user:secret-pass@
+postgresql://appuser:super-secret-password@
+postgresql://u_test:p_test_secret@ep-agent-hidden.neon.tech
+postgresql://admin:SuperSecretPass@ep-foo.neon.tech
+postgresql://u:secret@bad.neon.tech
+postgres://x:y@h/db
+postgresql://devuser:VerySecretPass99@ep-test-pooler.us-east-1.aws.neon.tech
+postgresql://{fake_user}:{fake_pass}@{fake_host}/neondb
+postgresql://secret_rag_user:RagSecretPass99@ep-rag-hidden.neon.tech
+AIzaSyDUMMY
+AIzaSyFakeKey
+AIzaFake

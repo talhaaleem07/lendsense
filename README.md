@@ -62,6 +62,8 @@ An AI-assisted loan underwriting prototype that verifies applicant documents, pr
 
 - **Day 22b:** Configured Playwright to use the pre-installed Microsoft Edge (`159.0.4402.55`) via `E2E_BROWSER_CHANNEL` (`msedge` default, `chrome` fallback; no browser download required), fixed 2 real UI recovery/polling issues uncovered by the browser (`SsrWakingRecovery.tsx` initial-probe refresh and `ApplicationDetailView.tsx` in-flight poll + transient-503 guard with a Vitest regression test -> `33/33`), passed all 4 real-stack Edge E2E specs (`7.5 m` in temporary schema `smoke_d0ba5b1cbc15`), and captured all 14 verified screenshots in `reports/ui/` (`reports/e2e_report.md`).
 
+- **Day 23:** Added offline test network guard (`tests/conftest.py`), Ruff config (`ruff.toml`, `0` errors on `api/` & `tests/`), coverage & matrix reports (`reports/coverage_summary.md`, `reports/test_matrix.md`), `artifacts/` bundle (`manifest.json` + `MODEL_DIR` parity tests), multi-stage `Dockerfile` / `web/Dockerfile` / `.dockerignore` / local-trial `docker-compose.yml`, repository hygiene & `pip-audit` (`scripts/ci_hygiene.py`), and GitHub Actions CI (`.github/workflows/ci.yml`, `actionlint` clean); Docker build validated statically (no local Docker daemon).
+
 ## Known Limitations
 
 - Clean digital synthetic salary-slip PDFs (`100` Day 13 slips) represent an upper bound for extraction (`100.00%`); scanned documents, noisy OCR, tilted phone photos, and handwritten slips remain untested.
@@ -128,3 +130,43 @@ Captured from the real-stack Playwright (`msedge`) E2E run on a temporary Neon s
 - [Review Tab — Risk Gauge & Top-5 Factors (`reports/ui/05_review_risk_and_factors.png`)](reports/ui/05_review_risk_and_factors.png)
 - [Four-Eyes Second Review (`reports/ui/10_second_review.png`)](reports/ui/10_second_review.png)
 - [Audit Timeline (`reports/ui/11_audit_timeline.png`)](reports/ui/11_audit_timeline.png)
+
+## Quality Gates and CI
+
+<!-- TODO: Add CI status badge once pushed to GitHub: ![CI](https://github.com/<OWNER>/<REPO>/actions/workflows/ci.yml/badge.svg) -->
+
+GitHub Actions (`.github/workflows/ci.yml`) runs 6 jobs on `pull_request` and `push` to `main` with `contents: read` and no repository secrets:
+
+- **`python-api`:** Installs `requirements-api.txt` + `requirements-dev.txt`, enforces `ruff check api tests`, runs offline API/agent/extract/RAG/security tests under the `tests/conftest.py` non-loopback network guard, and uploads `htmlcov/`.
+- **`python-ml`:** Installs `requirements.txt` (CPU PyTorch) and runs synthetic ML/data/feature/calibration/fairness tests (real-data tests skip cleanly when `data/` is absent).
+- **`db-tests`:** Spins up `pgvector/pgvector:pg16`, sets `RUN_DB_TESTS=1`, and runs `test_repository_contract.py` + `test_policy_docs.py` DB tests.
+- **`web`:** Uses `web/.nvmrc` (`24`), runs `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, and `npm audit --omit=dev --audit-level=high`.
+- **`docker`:** Builds `Dockerfile` and `web/Dockerfile` without pushing and probes `/health` on the API container (`ALLOW_DEGRADED=1`, memory backends). Automatically skips if `artifacts/manifest.json` is not committed.
+- **`hygiene`:** Runs `python scripts/ci_hygiene.py --with-pip-audit` (checks forbidden tracked paths, `>5 MB` files, secret regexes, `.gitignore` BOM, and fixable CVEs in `requirements-api.txt`).
+
+**Not covered by CI:** Live Gemini calls, Neon Postgres specifics, and browser Playwright E2E (`cd web && npm run e2e`) are excluded from CI and run locally against a temporary schema.
+
+Run locally:
+
+```powershell
+.\.venv\Scripts\ruff.exe check api tests
+.\.venv\Scripts\python.exe -m pytest tests/ -q
+.\.venv\Scripts\python.exe scripts\ci_hygiene.py --with-pip-audit
+cd web ; npm run lint ; npm run typecheck ; npm test ; npm run build
+```
+
+## Model Artifacts (`artifacts/` & `MODEL_DIR`)
+
+The five frozen inference files (`xgb_final.json`, `final_model_meta.json`, `calibrator_isotonic.joblib`, `policy_thresholds.json`, `categories.json`) are copied into `artifacts/` with `artifacts/manifest.json` (SHA-256 digests sourced from `models/frozen_hashes.json`). They contain no applicant rows. Setting `MODEL_DIR=/app/artifacts` switches the API from `models/` + `frozen_hashes.json` to `MODEL_DIR` + `MODEL_DIR/manifest.json`. See `artifacts/README.md` before deciding whether to commit `artifacts/` to a remote repository.
+
+## Docker (Local Trial Only)
+
+- **API image (`Dockerfile`):** Multi-stage `python:3.11-slim`, installs `requirements-api.txt` only, runs as non-root `appuser` with `MODEL_DIR=/app/artifacts` and single-worker `uvicorn` binding `0.0.0.0:$PORT`.
+- **Web image (`web/Dockerfile`):** Multi-stage `node:24-slim` using Next.js `output: "standalone"` as non-root `nextjs`.
+
+```bash
+docker build -t lendsense-api .
+docker run --rm -p 127.0.0.1:8000:8000 -e ALLOW_DEGRADED=1 -e REPOSITORY_BACKEND=memory -e CHECKPOINT_BACKEND=memory -e JWT_SECRET=replace-with-32-plus-char-local-test-secret lendsense-api
+# Full local stack trial (reads credentials from local .env):
+docker compose up --build
+```

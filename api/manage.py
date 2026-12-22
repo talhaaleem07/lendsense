@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
-from pathlib import Path
 import sys
 from typing import Any
 import uuid
@@ -13,7 +12,7 @@ import uuid
 from dotenv import load_dotenv
 
 from api.audit import verify_audit_chain
-from api.config import DEFAULT_ENV_PATH, PROJECT_ROOT
+from api.config import DEFAULT_ENV_PATH
 from api.db import SchemaPostgresSaver, create_app_pool, create_checkpoint_pool
 from api.migrations_runner import run_migrations, validate_schema_name
 from api.repository import OfficerRecord, PostgresRepository, utc_now_iso

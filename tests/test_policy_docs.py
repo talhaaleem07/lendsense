@@ -9,7 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 import pytest
 
-from src import policy_docs, policy_store
+from src import policy_store
 from src.policy_docs import (
     DEFAULT_POLICY_MD_PATH,
     DEFAULT_POLICY_PDF_PATH,

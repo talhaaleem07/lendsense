@@ -105,6 +105,7 @@ class Settings:
     checkpoint_db_path: Path = (PROJECT_ROOT / "models" / "agent_checkpoints.sqlite").resolve()
     api_db_path: Path = (PROJECT_ROOT / "models" / "api.sqlite").resolve()
     audit_dir: Path = (PROJECT_ROOT / "models" / "agent_runs").resolve()
+    model_dir: Path | None = None
     frozen_hashes_path: Path = (PROJECT_ROOT / "models" / "frozen_hashes.json").resolve()
     xgb_model_path: Path = (PROJECT_ROOT / "models" / "xgb_final.json").resolve()
     calibrator_path: Path = (PROJECT_ROOT / "models" / "calibrator_isotonic.joblib").resolve()
@@ -245,6 +246,13 @@ def load_settings(
     has_db_url = bool(os.getenv("DATABASE_URL", "").strip()) if load_env else False
     default_backend = "postgres" if has_db_url else "sqlite"
 
+    raw_model_dir = str(_get("MODEL_DIR") or "").strip()
+    resolved_model_dir: Path | None = (
+        _resolve_path(raw_model_dir, PROJECT_ROOT / "models") if raw_model_dir else None
+    )
+    artifact_base = resolved_model_dir if resolved_model_dir is not None else (PROJECT_ROOT / "models")
+    default_hashes_file = "manifest.json" if resolved_model_dir is not None else "frozen_hashes.json"
+
     repo_backend_raw = str(_get("REPOSITORY_BACKEND") or default_backend).strip().lower()
     cp_backend_raw = str(_get("CHECKPOINT_BACKEND") or default_backend).strip().lower()
     db_schema_raw = str(_get("DB_SCHEMA") or "app").strip()
@@ -261,18 +269,19 @@ def load_settings(
         ),
         api_db_path=_resolve_path(_get("API_DB_PATH"), PROJECT_ROOT / "models" / "api.sqlite"),
         audit_dir=_resolve_path(_get("AUDIT_DIR"), PROJECT_ROOT / "models" / "agent_runs"),
+        model_dir=resolved_model_dir,
         frozen_hashes_path=_resolve_path(
-            _get("FROZEN_HASHES_PATH"), PROJECT_ROOT / "models" / "frozen_hashes.json"
+            _get("FROZEN_HASHES_PATH"), artifact_base / default_hashes_file
         ),
-        xgb_model_path=_resolve_path(_get("XGB_MODEL_PATH"), PROJECT_ROOT / "models" / "xgb_final.json"),
+        xgb_model_path=_resolve_path(_get("XGB_MODEL_PATH"), artifact_base / "xgb_final.json"),
         calibrator_path=_resolve_path(
-            _get("CALIBRATOR_PATH"), PROJECT_ROOT / "models" / "calibrator_isotonic.joblib"
+            _get("CALIBRATOR_PATH"), artifact_base / "calibrator_isotonic.joblib"
         ),
         thresholds_path=_resolve_path(
-            _get("POLICY_THRESHOLDS_PATH"), PROJECT_ROOT / "models" / "policy_thresholds.json"
+            _get("POLICY_THRESHOLDS_PATH"), artifact_base / "policy_thresholds.json"
         ),
-        meta_path=_resolve_path(_get("FINAL_META_PATH"), PROJECT_ROOT / "models" / "final_model_meta.json"),
-        categories_path=_resolve_path(_get("CATEGORIES_PATH"), PROJECT_ROOT / "models" / "categories.json"),
+        meta_path=_resolve_path(_get("FINAL_META_PATH"), artifact_base / "final_model_meta.json"),
+        categories_path=_resolve_path(_get("CATEGORIES_PATH"), artifact_base / "categories.json"),
         policy_md_path=_resolve_path(_get("POLICY_MD_PATH"), PROJECT_ROOT / "policy" / "lending_policy.md"),
         cors_origins=_parse_cors_origins(_get("CORS_ORIGINS")),
         docs_enabled=_parse_bool(_get("DOCS_ENABLED"), name="DOCS_ENABLED", default=True),

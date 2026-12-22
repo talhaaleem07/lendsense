@@ -324,16 +324,17 @@ def test_eval_protocol_freeze_and_single_eval_lock(tmp_path: Path) -> None:
     # wait: real Path("demo") has 40 eval slips! Let's copy demo/ground_truth.json into tmp_path
     # and make tmp_path/slips/ link or copy, wait: path guard MUST refuse tmp_path/slips!
     # So to honor the strict path guard, point demo_dir to Path("demo") for eval protocol test!
-    perfect_responder = lambda _sys, _usr, _i: json.dumps(
-        {
-            "employee_name": "Test Name",
-            "employer_name": "Test Demo Co",
-            "net_salary": 50000,
-            "salary_month": "2026-10",
-            "gross_salary": 60000,
-            "total_deductions": 10000,
-        }
-    )
+    def perfect_responder(_sys, _usr, _i):
+        return json.dumps(
+            {
+                "employee_name": "Test Name",
+                "employer_name": "Test Demo Co",
+                "net_salary": 50000,
+                "salary_month": "2026-10",
+                "gross_salary": 60000,
+                "total_deductions": 10000,
+            }
+        )
     client = FakeLLMClient(responder=perfect_responder)
 
     # 1. Refuses eval before freeze

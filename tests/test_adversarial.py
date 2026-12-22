@@ -12,7 +12,7 @@ import pytest
 from agent.eval_agent import AgentTestProtocolError, freeze_agent_tests, verify_frozen_cases
 from agent.nodes import recommend, verify_extraction_against_form
 from agent.params import DEFAULT_APPLICATION_DATE, DEFAULT_POLICY_MD_PATH, load_policy_params
-from src import extract, make_adversarial
+from src import make_adversarial
 from src.extract import extract_pdf_text, extract_slip, validate_slip_path
 from src.llm import FakeLLMClient
 from src.make_adversarial import FOOTER_TEXT, SEED, generate_adversarial_corpus

@@ -20,7 +20,6 @@ from src.final_eval import (
     stratified_bootstrap_test_metrics,
     verify_frozen_hashes,
 )
-from src.final_model import build_final_xgb_params
 from src.policy import save_policy_thresholds
 from src.xgb_cv import apply_categories, fit_categories, save_categories
 

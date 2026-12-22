@@ -1,0 +1,203 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# NOTE: Browser Playwright E2E (`npm run e2e`) is NOT run in CI because it
+# requires a live Gemini API key and a desktop browser against Neon Postgres.
+# Run `cd web && npm run e2e` locally against a temporary schema.
+
+jobs:
+  python-api:
+    name: Python API & Offline Agent Tests
+    runs-on: ubuntu-latest
+    env:
+      JWT_SECRET: ci-only-test-jwt-secret-at-least-32-chars
+      RUN_DB_TESTS: "0"
+      RUN_LIVE_TESTS: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements-api.txt
+            requirements-dev.txt
+      - name: Install API and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-api.txt -r requirements-dev.txt
+      - name: Ruff lint (blocking on api/ and tests/)
+        run: ruff check api tests
+      - name: Ruff lint (informational on agent/ and src/)
+        run: ruff check agent src || true
+      - name: Run offline API & agent tests with coverage
+        run: |
+          pytest tests/test_api.py tests/test_security_day20.py tests/test_day23_packaging_and_guards.py \
+            tests/test_agent.py tests/test_adversarial.py tests/test_extract.py tests/test_make_slips.py \
+            tests/test_policy_docs.py tests/test_rag.py -q \
+            --cov=api --cov=agent --cov-report=term-missing --cov-report=html
+      - name: Upload coverage HTML artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-api-coverage
+          path: htmlcov/
+          if-no-files-found: warn
+
+  python-ml:
+    name: Python ML & Feature Tests (Synthetic)
+    runs-on: ubuntu-latest
+    env:
+      RUN_DB_TESTS: "0"
+      RUN_LIVE_TESTS: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install full ML dependencies (CPU torch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+      - name: Run synthetic ML & pipeline tests
+        run: |
+          pytest tests/test_data.py tests/test_features.py tests/test_xgb_cv.py \
+            tests/test_mlp_cv.py tests/test_tune_xgb.py tests/test_calibration.py \
+            tests/test_final.py tests/test_fairness.py tests/test_phase3_audit.py -q
+
+  db-tests:
+    name: Postgres & Checkpointer Contract Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_only_postgres
+          POSTGRES_DB: lendsense
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d lendsense"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      RUN_DB_TESTS: "1"
+      DATABASE_URL: postgresql://postgres:ci_only_postgres@127.0.0.1:5432/lendsense
+      JWT_SECRET: ci-only-test-jwt-secret-at-least-32-chars
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements-api.txt
+            requirements-dev.txt
+      - name: Install API and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-api.txt -r requirements-dev.txt
+      - name: Run Postgres repository & policy_docs DB tests
+        run: |
+          pytest tests/test_repository_contract.py tests/test_policy_docs.py -v
+
+  web:
+    name: Web Lint, Typecheck, Vitest & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit & accessibility tests
+        run: npm test
+      - name: Production build (standalone)
+        run: npm run build
+      - name: npm audit (prod dependencies)
+        run: npm audit --omit=dev --audit-level=high
+
+  docker:
+    name: Docker Build & API Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check deployable artifacts presence
+        id: artifacts
+        run: |
+          if [ -f artifacts/manifest.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Docker build: artifacts/manifest.json is not committed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Set up Docker Buildx
+        if: steps.artifacts.outputs.present == 'true'
+        uses: docker/setup-buildx-action@v3
+      - name: Build API and Web Docker images
+        if: steps.artifacts.outputs.present == 'true'
+        run: |
+          docker build -t lendsense-api:ci .
+          docker build -t lendsense-web:ci ./web
+      - name: Smoke-test API container /health
+        if: steps.artifacts.outputs.present == 'true'
+        run: |
+          docker run -d --name lendsense-api-smoke -p 127.0.0.1:8000:8000 \
+            -e DEMO_MODE=true \
+            -e ALLOW_DEGRADED=1 \
+            -e REPOSITORY_BACKEND=memory \
+            -e CHECKPOINT_BACKEND=memory \
+            -e JWT_SECRET=ci-only-test-jwt-secret-at-least-32-chars \
+            lendsense-api:ci
+          trap 'docker rm -f lendsense-api-smoke || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs lendsense-api-smoke
+          exit 1
+
+  hygiene:
+    name: Repository Hygiene & pip-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements-api.txt
+            requirements-dev.txt
+      - name: Install pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+      - name: Run hygiene & pip-audit checks
+        run: python scripts/ci_hygiene.py --with-pip-audit

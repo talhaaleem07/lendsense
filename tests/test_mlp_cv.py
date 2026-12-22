@@ -17,7 +17,7 @@ from src.mlp_cv import (
     train_mlp_fold,
 )
 import src.mlp_cv as mlp_mod
-from src.xgb_cv import fit_categories, prepare_X_y
+from src.xgb_cv import prepare_X_y
 
 
 def _make_synthetic_tabular_df(n_rows: int = 120) -> pd.DataFrame:

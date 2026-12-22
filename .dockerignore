@@ -1,0 +1,26 @@
+# Exclude local data, training artifacts, secrets, frontend, tests, and VCS metadata
+.git/
+.github/
+.gitignore
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+data/
+models/
+mlruns/
+notebooks/
+demo/
+reports/
+tests/
+api_uploads/
+node_modules/
+web/

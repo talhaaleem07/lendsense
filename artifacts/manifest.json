@@ -1,0 +1,42 @@
+{
+  "manifest_version": 1,
+  "source_of_truth": "models/frozen_hashes.json",
+  "frozen_at": "2026-12-16T20:59:07",
+  "seed": 42,
+  "model_version": "xgboost_tuned_final",
+  "training_date": "2026-12-16T20:53:32",
+  "calibrator_version": "calibrator_isotonic.joblib",
+  "policy_version": "v1.1",
+  "artifacts": {
+    "xgb_final": {
+      "filename": "xgb_final.json",
+      "relative_path": "artifacts/xgb_final.json",
+      "size_bytes": 4674798,
+      "sha256": "5aaad70a71c1e04d0a6dbf7af2792aee491edcdebd90b5f8c228c0edeffd4632"
+    },
+    "final_model_meta": {
+      "filename": "final_model_meta.json",
+      "relative_path": "artifacts/final_model_meta.json",
+      "size_bytes": 12434,
+      "sha256": "b0ec5b35e8127f1533c885e0ec9d90cabd1cffe1754e1ff5e6fec5252d7f51c8"
+    },
+    "calibrator_isotonic": {
+      "filename": "calibrator_isotonic.joblib",
+      "relative_path": "artifacts/calibrator_isotonic.joblib",
+      "size_bytes": 3447,
+      "sha256": "71c2809bd15e6acac80702a4b7bdb19a5d548506d602aa80c8bcf46b09a56592"
+    },
+    "policy_thresholds": {
+      "filename": "policy_thresholds.json",
+      "relative_path": "artifacts/policy_thresholds.json",
+      "size_bytes": 1081,
+      "sha256": "2a79c3895e242b45baaaf61171ab5c4a5028e2330f491d9e5c41e9465bc7408f"
+    },
+    "categories": {
+      "filename": "categories.json",
+      "relative_path": "artifacts/categories.json",
+      "size_bytes": 2975,
+      "sha256": "6c334d70c32e5a37234aeaf6b2d91ee12fc5e01ee90d35f4a9c6dbc0dba58ebd"
+    }
+  }
+}

@@ -189,3 +189,12 @@ The Review tab needed one row per check with a status and rule IDs, and a reason
 | `rule_reasons` | `dict[str, str]` or null | The agent's deterministic reason per applied rule ID (sanitized). |
 
 Both are derived from the graph output already persisted; the risk probability fields are untouched. `reports/openapi.json` and `web/src/lib/api-types.generated.ts` were regenerated. Test: `test_day22_review_packet_verification_checks_and_rule_reasons`. Authentication, roles, rate limits and the audit log are unchanged (`api/security.py` was not modified).
+
+---
+
+## 11. Day 23: `MODEL_DIR` Support & Manifest Verification
+
+- `api/config.py` adds optional `MODEL_DIR` (`Settings.model_dir`). When `MODEL_DIR` is **unset**, behaviour is unchanged (`models/` and `models/frozen_hashes.json`).
+- When `MODEL_DIR` is **set** (e.g., `MODEL_DIR=/app/artifacts` in Docker / Render), the five inference files (`xgb_final.json`, `final_model_meta.json`, `calibrator_isotonic.joblib`, `policy_thresholds.json`, `categories.json`) load from `MODEL_DIR`, and startup verification (`verify_frozen_artifacts`) checks their SHA-256 digests against `MODEL_DIR/manifest.json` instead of `models/frozen_hashes.json` (failing fast unless `ALLOW_DEGRADED=1`).
+- `agent/inference.py` exposes `resolve_model_dir()` and `get_model_artifact_path()` as a single resolution helper.
+- Verified in `tests/test_day23_packaging_and_guards.py`: `artifacts/` produces bit-identical raw/calibrated probabilities and zones to `models/` across 3 fictional demo applicants, and tampered or missing files in `MODEL_DIR` are rejected.

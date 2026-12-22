@@ -1,0 +1,6 @@
+# LendSense Day 23 development, lint, coverage, and CI verification tools
+ruff==0.17.8
+pytest-cov==7.1.0
+pip-audit==2.10.1
+PyYAML==6.0.4
+actionlint-py==1.7.12.25

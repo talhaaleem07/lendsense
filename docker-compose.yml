@@ -1,0 +1,57 @@
+# LOCAL TRIAL ONLY — DO NOT USE IN PRODUCTION.
+# Reads non-secret defaults and secret placeholders from a local `.env` file
+# (never commit `.env`). No secrets are embedded in this file.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${LOCAL_PG_USER:-lendsense}
+      POSTGRES_PASSWORD: ${LOCAL_PG_PASSWORD:?Set LOCAL_PG_PASSWORD in .env}
+      POSTGRES_DB: ${LOCAL_PG_DB:-lendsense}
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LOCAL_PG_USER:-lendsense} -d ${LOCAL_PG_DB:-lendsense}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - pgdata_local_trial:/var/lib/postgresql/data
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (>=32 chars) in .env}
+      MODEL_DIR: /app/artifacts
+      DEMO_MODE: ${DEMO_MODE:-true}
+      DOCS_ENABLED: ${DOCS_ENABLED:-false}
+      DB_SCHEMA: ${DB_SCHEMA:-app}
+      REPOSITORY_BACKEND: postgres
+      CHECKPOINT_BACKEND: postgres
+      UPLOAD_DIR: /tmp/uploads
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    depends_on:
+      - api
+    environment:
+      API_BASE_URL: http://api:8000
+      NODE_ENV: production
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  pgdata_local_trial:

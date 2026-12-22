@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 import io
-import json
 import logging
 from pathlib import Path
+from typing import Any
 
 from fastapi.testclient import TestClient
 import jwt
@@ -14,7 +14,7 @@ from langgraph.checkpoint.memory import MemorySaver
 import pytest
 from starlette.requests import Request
 
-from api.audit import AuditEntry, canonical_audit_json, sanitize_audit_payload, verify_audit_chain
+from api.audit import canonical_audit_json, sanitize_audit_payload, verify_audit_chain
 from api.config import load_settings
 from api.deps import ServiceOverrides
 from api.errors import API_LOGGER_NAME, JsonLogFormatter

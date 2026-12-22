@@ -10,6 +10,7 @@ training/plotting dependencies (`torch`, `mlflow`, `matplotlib`, `pyarrow`,
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,20 @@ DEFAULT_FINAL_META_PATH = PROJECT_ROOT / "models" / "final_model_meta.json"
 DEFAULT_XGB_FINAL_PATH = PROJECT_ROOT / "models" / "xgb_final.json"
 DEFAULT_CATEGORIES_OUT_PATH = PROJECT_ROOT / "models" / "categories.json"
 DEFAULT_POLICY_THRESHOLDS_PATH = PROJECT_ROOT / "models" / "policy_thresholds.json"
+
+
+def resolve_model_dir(model_dir: Path | str | None = None) -> Path:
+    """Resolve the active model artifact directory (`MODEL_DIR` env or default `models/`)."""
+    raw = os.getenv("MODEL_DIR", "").strip() if model_dir is None else str(model_dir).strip()
+    if not raw:
+        return (PROJECT_ROOT / "models").resolve()
+    p = Path(raw)
+    return p.resolve() if p.is_absolute() else (PROJECT_ROOT / p).resolve()
+
+
+def get_model_artifact_path(filename: str, model_dir: Path | str | None = None) -> Path:
+    """Return resolved path to an inference artifact inside `MODEL_DIR` (or `models/`)."""
+    return (resolve_model_dir(model_dir) / filename).resolve()
 
 ADDITIVITY_ATOL = 1e-4
 
