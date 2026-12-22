@@ -19,7 +19,7 @@ from agent.params import (
     DEFAULT_POLICY_THRESHOLDS_PATH,
     load_policy_params,
 )
-from tests.conftest import SYNTHETIC_THRESHOLDS_PAYLOAD
+from tests.conftest import write_synthetic_artifacts
 from src import make_adversarial
 from src.extract import extract_pdf_text, extract_slip, validate_slip_path
 from src.llm import FakeLLMClient
@@ -31,8 +31,8 @@ from src.policy_docs import parse_rules
 def _fallback_policy_thresholds_in_ci(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     if DEFAULT_POLICY_THRESHOLDS_PATH.exists():
         return
-    synth_thresh = tmp_path / "policy_thresholds.json"
-    synth_thresh.write_text(json.dumps(SYNTHETIC_THRESHOLDS_PAYLOAD), encoding="utf-8")
+    synth_dir = write_synthetic_artifacts(tmp_path / "synth_models", manifest_name="frozen_hashes.json")
+    synth_thresh = synth_dir / "policy_thresholds.json"
     orig_loader = agent_params.load_policy_params
 
     def _ci_load_policy_params(
@@ -42,9 +42,27 @@ def _fallback_policy_thresholds_in_ci(monkeypatch: pytest.MonkeyPatch, tmp_path:
         target = synth_thresh if Path(thresholds_path) == DEFAULT_POLICY_THRESHOLDS_PATH else thresholds_path
         return orig_loader(target, **kwargs)  # type: ignore[arg-type]
 
+    def _ci_fake_scorer(_row_df: object) -> dict[str, object]:
+        return {
+            "raw_probability": 0.12,
+            "calibrated_probability": 0.12,
+            "zone": "low",
+            "zone_action": "approve",
+            "model_version": "synth",
+            "calibrator_version": "synth",
+            "t_low": 0.131983,
+            "t_high": 0.290179,
+            "top_factors": [],
+        }
+
     def _ci_agent_runtime(*args: object, **kwargs: object) -> AgentRuntime:
         kwargs.setdefault("params", _ci_load_policy_params())
         kwargs.setdefault("thresholds_path", synth_thresh)
+        kwargs.setdefault("meta_path", synth_dir / "final_model_meta.json")
+        kwargs.setdefault("categories_path", synth_dir / "categories.json")
+        kwargs.setdefault("xgb_model_path", synth_dir / "xgb_final.json")
+        kwargs.setdefault("calibrator_path", synth_dir / "calibrator_isotonic.joblib")
+        kwargs.setdefault("fake_scorer", _ci_fake_scorer)
         return AgentRuntime(*args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(agent_params, "DEFAULT_POLICY_THRESHOLDS_PATH", synth_thresh)
