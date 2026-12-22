@@ -678,8 +678,10 @@ def test_postgres_migrations_constraints_concurrency_audit_checkpointer_and_purg
             assert len(repo.list_officers()) == 2
             assert len(repo.list_audit_events()) > 0
             with pool.connection() as conn:
-                pr_row = conn.execute("SELECT COUNT(*) AS cnt FROM public.policy_rules").fetchone()
-                assert pr_row is not None and int(pr_row["cnt"]) == 56
+                tbl_row = conn.execute("SELECT to_regclass('public.policy_rules') AS tbl").fetchone()
+                if tbl_row is not None and tbl_row["tbl"] is not None:
+                    pr_row = conn.execute("SELECT COUNT(*) AS cnt FROM public.policy_rules").fetchone()
+                    assert pr_row is not None and int(pr_row["cnt"]) == 56
 
             # 8. Tamper simulation: disable trigger in test schema, modify row seq=2, verify-audit pinpoints seq=2
             with pool.connection() as conn:

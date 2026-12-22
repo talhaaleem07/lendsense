@@ -805,9 +805,11 @@ def evaluate_once(
         )
         test_data_read = True
         n_test_rows = int(len(y_test))
+        rss_mb = _get_peak_rss_mb()
+        rss_str = f"{rss_mb:.1f} MB" if rss_mb is not None else "n/a"
         print(
             f"Loaded held-out test X={X_test.shape}, test_default_rate={y_test.mean():.6f}, "
-            f"RSS={_get_peak_rss_mb():.1f} MB",
+            f"RSS={rss_str}",
             flush=True,
         )
 
