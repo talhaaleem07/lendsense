@@ -9,9 +9,10 @@ from pathlib import Path
 from pypdf import PdfReader
 import pytest
 
-from agent.eval_agent import AgentTestProtocolError, freeze_agent_tests, verify_frozen_cases
-from agent.nodes import recommend, verify_extraction_against_form
+from agent import nodes as agent_nodes
 from agent import params as agent_params
+from agent.eval_agent import AgentTestProtocolError, freeze_agent_tests, verify_frozen_cases
+from agent.nodes import AgentRuntime, recommend, verify_extraction_against_form
 from agent.params import (
     DEFAULT_APPLICATION_DATE,
     DEFAULT_POLICY_MD_PATH,
@@ -42,6 +43,8 @@ def _fallback_policy_thresholds_in_ci(monkeypatch: pytest.MonkeyPatch, tmp_path:
         return orig_loader(target, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(agent_params, "load_policy_params", _ci_load_policy_params)
+    monkeypatch.setattr(agent_nodes, "load_policy_params", _ci_load_policy_params)
+    monkeypatch.setattr(AgentRuntime.__dataclass_fields__["params"], "default_factory", _ci_load_policy_params)
     monkeypatch.setitem(globals(), "load_policy_params", _ci_load_policy_params)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent

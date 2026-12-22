@@ -1082,13 +1082,12 @@ from api.deps import ServiceOverrides
 from api.repository import InMemoryRepository
 from src.llm import FakeLLMClient
 from src.policy_docs import parse_rules
-from tests.conftest import write_synthetic_artifacts
 from src.policy_store import FakeEmbeddingClient, InMemoryPolicyStore, ingest_policy_to_store
 from tests.conftest import write_synthetic_artifacts
 
 assert api.main.app is not None
 with tempfile.TemporaryDirectory() as td:
-    settings = load_settings(load_env=False, overrides={
+    ov = {
         'UPLOAD_DIR': str(Path(td) / 'uploads'),
         'API_DB_PATH': str(Path(td) / 'api.sqlite'),
         'CHECKPOINT_DB_PATH': str(Path(td) / 'cp.sqlite'),
@@ -1096,7 +1095,18 @@ with tempfile.TemporaryDirectory() as td:
         'REPOSITORY_BACKEND': 'memory',
         'CHECKPOINT_BACKEND': 'memory',
         'JWT_SECRET': 'test-only-insecure-jwt-secret-min-32-bytes',
-    })
+    }
+    if not Path('models/frozen_hashes.json').exists():
+        sd = write_synthetic_artifacts(Path(td) / 'synth_models', manifest_name='frozen_hashes.json')
+        ov.update({
+            'FROZEN_HASHES_PATH': str(sd / 'frozen_hashes.json'),
+            'XGB_MODEL_PATH': str(sd / 'xgb_final.json'),
+            'CALIBRATOR_PATH': str(sd / 'calibrator_isotonic.joblib'),
+            'POLICY_THRESHOLDS_PATH': str(sd / 'policy_thresholds.json'),
+            'FINAL_META_PATH': str(sd / 'final_model_meta.json'),
+            'CATEGORIES_PATH': str(sd / 'categories.json'),
+        })
+    settings = load_settings(load_env=False, overrides=ov)
     store = InMemoryPolicyStore()
     embedder = FakeEmbeddingClient(output_dim=64)
     rules = parse_rules(Path('policy/lending_policy.md').read_text(encoding='utf-8'))

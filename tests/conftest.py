@@ -19,29 +19,75 @@ from typing import Any
 import pytest
 
 SYNTHETIC_THRESHOLDS_PAYLOAD: dict[str, Any] = {
+    "model_name": "xgboost_tuned",
+    "calibrator_file": "calibrator_isotonic.joblib",
+    "seed": 42,
+    "date": "2026-12-16",
     "t_low": 0.1319832402234637,
     "t_high": 0.2901785714285714,
-    "costs": {"review_capacity": 0.15},
+    "costs": {"C_FN": 5.0, "C_FP": 1.0, "C_REVIEW": 0.5, "review_capacity": 0.15},
+    "risk_bands": {
+        "low": {"lt": 0.1319832402234637, "action": "approve"},
+        "medium": {"ge": 0.1319832402234637, "lt": 0.2901785714285714, "action": "review"},
+        "high": {"ge": 0.2901785714285714, "action": "reject"},
+    },
 }
 
 
 def write_synthetic_artifacts(target_dir: Path, *, manifest_name: str = "frozen_hashes.json") -> Path:
-    """Create lightweight synthetic model/manifest files in target_dir for CI without weights."""
+    """Create valid synthetic model/calibrator/meta/threshold files in target_dir for CI without weights."""
+    import joblib
+    import numpy as np
+    from sklearn.isotonic import IsotonicRegression
+    import xgboost as xgb
+
     target_dir.mkdir(parents=True, exist_ok=True)
-    files: dict[str, tuple[str, bytes]] = {
-        "xgb_final": ("xgb_final.json", b'{"synthetic": true}'),
-        "final_model_meta": (
-            "final_model_meta.json",
-            json.dumps({"model_version": "synthetic-xgb", "calibrator_version": "synthetic-iso"}).encode("utf-8"),
+
+    xgb_path = target_dir / "xgb_final.json"
+    dtrain = xgb.DMatrix(
+        np.array([[0.1, 0.2], [0.8, 0.9]], dtype=np.float32),
+        label=np.array([0.0, 1.0], dtype=np.float32),
+        feature_names=["EXT_SOURCE_1", "EXT_SOURCE_2"],
+    )
+    booster = xgb.train({"max_depth": 1, "objective": "binary:logistic", "base_score": 0.5}, dtrain, num_boost_round=1)
+    booster.save_model(str(xgb_path))
+
+    cal_path = target_dir / "calibrator_isotonic.joblib"
+    iso = IsotonicRegression(out_of_bounds="clip")
+    iso.fit(np.array([0.0, 1.0], dtype=np.float64), np.array([0.05, 0.95], dtype=np.float64))
+    joblib.dump(iso, cal_path)
+
+    (target_dir / "final_model_meta.json").write_text(
+        json.dumps(
+            {
+                "model_name": "xgboost_tuned_final",
+                "training_date": "2026-12-16T20:53:32",
+                "seed": 42,
+                "n_features": 2,
+                "feature_names": ["EXT_SOURCE_1", "EXT_SOURCE_2"],
+                "model_version": "synthetic-xgb",
+                "calibrator_version": "synthetic-iso",
+            }
         ),
-        "calibrator_isotonic": ("calibrator_isotonic.joblib", b"synthetic-calibrator"),
-        "policy_thresholds": ("policy_thresholds.json", json.dumps(SYNTHETIC_THRESHOLDS_PAYLOAD).encode("utf-8")),
-        "categories": ("categories.json", b'{"categories": {}}'),
+        encoding="utf-8",
+    )
+    (target_dir / "policy_thresholds.json").write_text(
+        json.dumps(SYNTHETIC_THRESHOLDS_PAYLOAD),
+        encoding="utf-8",
+    )
+    (target_dir / "categories.json").write_text("{}", encoding="utf-8")
+
+    file_names = {
+        "xgb_final": "xgb_final.json",
+        "final_model_meta": "final_model_meta.json",
+        "calibrator_isotonic": "calibrator_isotonic.joblib",
+        "policy_thresholds": "policy_thresholds.json",
+        "categories": "categories.json",
     }
     artifacts_map: dict[str, Any] = {}
-    for key, (fname, raw) in files.items():
+    for key, fname in file_names.items():
         fpath = target_dir / fname
-        fpath.write_bytes(raw)
+        raw = fpath.read_bytes()
         artifacts_map[key] = {
             "filename": fname,
             "relative_path": f"{target_dir.name}/{fname}",

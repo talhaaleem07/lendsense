@@ -45,7 +45,7 @@ from agent.params import (
     PARAM_RULE_ATTRIBUTION,
     load_policy_params,
 )
-from tests.conftest import SYNTHETIC_THRESHOLDS_PAYLOAD
+from tests.conftest import SYNTHETIC_THRESHOLDS_PAYLOAD, write_synthetic_artifacts
 from src import policy_store
 from src.features import DROP_COLS
 from src.llm import FakeLLMClient, GeminiAuthError, TransientAPIError
@@ -106,6 +106,15 @@ def _make_runtime(
             ],
         }
 
+    extra_paths: dict[str, Path] = {}
+    if not (agent_params.PROJECT_ROOT / "models" / "final_model_meta.json").exists():
+        synth_dir = write_synthetic_artifacts(tmp_path / "synth_models", manifest_name="frozen_hashes.json")
+        extra_paths = {
+            "thresholds_path": synth_dir / "policy_thresholds.json",
+            "meta_path": synth_dir / "final_model_meta.json",
+            "categories_path": synth_dir / "categories.json",
+        }
+
     return AgentRuntime(
         params=load_policy_params(),
         policy_rules=rules,
@@ -115,6 +124,7 @@ def _make_runtime(
         enable_rag_answer=False,
         audit_dir=tmp_path / "agent_runs",
         fake_scorer=_fake_scorer,
+        **extra_paths,
     )
 
 
