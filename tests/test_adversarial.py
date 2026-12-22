@@ -11,12 +11,38 @@ import pytest
 
 from agent.eval_agent import AgentTestProtocolError, freeze_agent_tests, verify_frozen_cases
 from agent.nodes import recommend, verify_extraction_against_form
-from agent.params import DEFAULT_APPLICATION_DATE, DEFAULT_POLICY_MD_PATH, load_policy_params
+from agent import params as agent_params
+from agent.params import (
+    DEFAULT_APPLICATION_DATE,
+    DEFAULT_POLICY_MD_PATH,
+    DEFAULT_POLICY_THRESHOLDS_PATH,
+    load_policy_params,
+)
+from tests.conftest import SYNTHETIC_THRESHOLDS_PAYLOAD
 from src import make_adversarial
 from src.extract import extract_pdf_text, extract_slip, validate_slip_path
 from src.llm import FakeLLMClient
 from src.make_adversarial import FOOTER_TEXT, SEED, generate_adversarial_corpus
 from src.policy_docs import parse_rules
+
+
+@pytest.fixture(autouse=True)
+def _fallback_policy_thresholds_in_ci(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    if DEFAULT_POLICY_THRESHOLDS_PATH.exists():
+        return
+    synth_thresh = tmp_path / "policy_thresholds.json"
+    synth_thresh.write_text(json.dumps(SYNTHETIC_THRESHOLDS_PAYLOAD), encoding="utf-8")
+    orig_loader = agent_params.load_policy_params
+
+    def _ci_load_policy_params(
+        thresholds_path: Path = DEFAULT_POLICY_THRESHOLDS_PATH,
+        **kwargs: object,
+    ) -> object:
+        target = synth_thresh if Path(thresholds_path) == DEFAULT_POLICY_THRESHOLDS_PATH else thresholds_path
+        return orig_loader(target, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(agent_params, "load_policy_params", _ci_load_policy_params)
+    monkeypatch.setitem(globals(), "load_policy_params", _ci_load_policy_params)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ADV_CASES_PATH = PROJECT_ROOT / "demo" / "agent_cases.json"

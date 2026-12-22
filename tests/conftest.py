@@ -8,12 +8,49 @@ local IPC, and localhost subprocess tests.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
+import json
 import os
+from pathlib import Path
 import socket
 from typing import Any
 
 import pytest
+
+SYNTHETIC_THRESHOLDS_PAYLOAD: dict[str, Any] = {
+    "t_low": 0.1319832402234637,
+    "t_high": 0.2901785714285714,
+    "costs": {"review_capacity": 0.15},
+}
+
+
+def write_synthetic_artifacts(target_dir: Path, *, manifest_name: str = "frozen_hashes.json") -> Path:
+    """Create lightweight synthetic model/manifest files in target_dir for CI without weights."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    files: dict[str, tuple[str, bytes]] = {
+        "xgb_final": ("xgb_final.json", b'{"synthetic": true}'),
+        "final_model_meta": (
+            "final_model_meta.json",
+            json.dumps({"model_version": "synthetic-xgb", "calibrator_version": "synthetic-iso"}).encode("utf-8"),
+        ),
+        "calibrator_isotonic": ("calibrator_isotonic.joblib", b"synthetic-calibrator"),
+        "policy_thresholds": ("policy_thresholds.json", json.dumps(SYNTHETIC_THRESHOLDS_PAYLOAD).encode("utf-8")),
+        "categories": ("categories.json", b'{"categories": {}}'),
+    }
+    artifacts_map: dict[str, Any] = {}
+    for key, (fname, raw) in files.items():
+        fpath = target_dir / fname
+        fpath.write_bytes(raw)
+        artifacts_map[key] = {
+            "filename": fname,
+            "relative_path": f"{target_dir.name}/{fname}",
+            "path": str(fpath),
+            "size_bytes": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+    (target_dir / manifest_name).write_text(json.dumps({"artifacts": artifacts_map}, indent=2), encoding="utf-8")
+    return target_dir
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})
 

@@ -37,17 +37,39 @@ from agent.nodes import (
     verify_extraction_against_form,
     verify_node,
 )
+from agent import params as agent_params
 from agent.params import (
     DEFAULT_APPLICATION_DATE,
     DEFAULT_POLICY_MD_PATH,
+    DEFAULT_POLICY_THRESHOLDS_PATH,
     PARAM_RULE_ATTRIBUTION,
     load_policy_params,
 )
+from tests.conftest import SYNTHETIC_THRESHOLDS_PAYLOAD
 from src import policy_store
 from src.features import DROP_COLS
 from src.llm import FakeLLMClient, GeminiAuthError, TransientAPIError
 from src.policy_docs import parse_rules
 from src.policy_store import DatabaseConnectionError, FakeEmbeddingClient, InMemoryPolicyStore, ingest_policy_to_store
+
+
+@pytest.fixture(autouse=True)
+def _fallback_policy_thresholds_in_ci(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    if DEFAULT_POLICY_THRESHOLDS_PATH.exists():
+        return
+    synth_thresh = tmp_path / "policy_thresholds.json"
+    synth_thresh.write_text(json.dumps(SYNTHETIC_THRESHOLDS_PAYLOAD), encoding="utf-8")
+    orig_loader = agent_params.load_policy_params
+
+    def _ci_load_policy_params(
+        thresholds_path: Path = DEFAULT_POLICY_THRESHOLDS_PATH,
+        **kwargs: Any,
+    ) -> Any:
+        target = synth_thresh if Path(thresholds_path) == DEFAULT_POLICY_THRESHOLDS_PATH else thresholds_path
+        return orig_loader(target, **kwargs)
+
+    monkeypatch.setattr(agent_params, "load_policy_params", _ci_load_policy_params)
+    monkeypatch.setitem(globals(), "load_policy_params", _ci_load_policy_params)
 
 
 def _make_runtime(

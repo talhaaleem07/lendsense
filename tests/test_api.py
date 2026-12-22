@@ -41,6 +41,7 @@ from api.security import create_access_token, hash_password
 from src import extract
 from src.llm import FakeLLMClient, TransientAPIError
 from src.policy_docs import parse_rules
+from tests.conftest import write_synthetic_artifacts
 from src.policy_store import (
     DatabaseConnectionError,
     FakeEmbeddingClient,
@@ -177,6 +178,22 @@ def _make_test_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "RATE_LIMIT_SCORE_PER_MIN": "500",
         "RATE_LIMIT_UPLOAD_PER_MIN": "500",
     }
+    if (
+        not (PROJECT_ROOT / "models" / "frozen_hashes.json").exists()
+        and "MODEL_DIR" not in overrides
+        and "FROZEN_HASHES_PATH" not in overrides
+    ):
+        synth_dir = write_synthetic_artifacts(tmp_path / "synth_models", manifest_name="frozen_hashes.json")
+        base_overrides.update(
+            {
+                "FROZEN_HASHES_PATH": str(synth_dir / "frozen_hashes.json"),
+                "XGB_MODEL_PATH": str(synth_dir / "xgb_final.json"),
+                "CALIBRATOR_PATH": str(synth_dir / "calibrator_isotonic.joblib"),
+                "POLICY_THRESHOLDS_PATH": str(synth_dir / "policy_thresholds.json"),
+                "FINAL_META_PATH": str(synth_dir / "final_model_meta.json"),
+                "CATEGORIES_PATH": str(synth_dir / "categories.json"),
+            }
+        )
     base_overrides.update(overrides)
     return load_settings(load_env=False, overrides=base_overrides)
 
@@ -248,6 +265,8 @@ def _copy_core_artifacts_to_tmp(tmp_path: Path) -> Path:
     models_dir = tmp_path / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
     src_models = PROJECT_ROOT / "models"
+    if not (src_models / "frozen_hashes.json").exists():
+        return write_synthetic_artifacts(models_dir, manifest_name="frozen_hashes.json")
     orig_manifest = json.loads((src_models / "frozen_hashes.json").read_text(encoding="utf-8"))
     core_keys = (
         "xgb_final",
@@ -1063,7 +1082,9 @@ from api.deps import ServiceOverrides
 from api.repository import InMemoryRepository
 from src.llm import FakeLLMClient
 from src.policy_docs import parse_rules
+from tests.conftest import write_synthetic_artifacts
 from src.policy_store import FakeEmbeddingClient, InMemoryPolicyStore, ingest_policy_to_store
+from tests.conftest import write_synthetic_artifacts
 
 assert api.main.app is not None
 with tempfile.TemporaryDirectory() as td:

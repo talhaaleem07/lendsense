@@ -15,6 +15,7 @@ from agent.params import load_policy_params
 from api.config import PROJECT_ROOT, load_settings
 from api.deps import verify_frozen_artifacts
 from src.policy_docs import parse_rules
+from tests.conftest import write_synthetic_artifacts
 
 ARTIFACTS_DIR = PROJECT_ROOT / "artifacts"
 MODELS_DIR = PROJECT_ROOT / "models"
@@ -72,7 +73,7 @@ def test_artifacts_manifest_matches_frozen_hashes_when_models_present() -> None:
         assert entry["size_bytes"] == frozen["artifacts"][key]["size_bytes"]
 
 
-def test_model_dir_default_and_override_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_model_dir_default_and_override_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("MODEL_DIR", raising=False)
     assert resolve_model_dir() == (PROJECT_ROOT / "models").resolve()
     assert get_model_artifact_path("xgb_final.json") == (PROJECT_ROOT / "models" / "xgb_final.json").resolve()
@@ -89,18 +90,23 @@ def test_model_dir_default_and_override_paths(monkeypatch: pytest.MonkeyPatch) -
     assert default_settings.xgb_model_path == (PROJECT_ROOT / "models" / "xgb_final.json").resolve()
     assert default_settings.frozen_hashes_path == (PROJECT_ROOT / "models" / "frozen_hashes.json").resolve()
 
+    target_artifacts = (
+        ARTIFACTS_DIR
+        if (ARTIFACTS_DIR / "xgb_final.json").exists()
+        else write_synthetic_artifacts(tmp_path / "artifacts", manifest_name="manifest.json")
+    )
     art_settings = load_settings(
         load_env=False,
         overrides={
             "JWT_SECRET": "test-secret-key-at-least-32-bytes-long",
             "REPOSITORY_BACKEND": "memory",
             "CHECKPOINT_BACKEND": "memory",
-            "MODEL_DIR": str(ARTIFACTS_DIR),
+            "MODEL_DIR": str(target_artifacts),
         },
     )
-    assert art_settings.model_dir == ARTIFACTS_DIR.resolve()
-    assert art_settings.xgb_model_path == (ARTIFACTS_DIR / "xgb_final.json").resolve()
-    assert art_settings.frozen_hashes_path == (ARTIFACTS_DIR / "manifest.json").resolve()
+    assert art_settings.model_dir == target_artifacts.resolve()
+    assert art_settings.xgb_model_path == (target_artifacts / "xgb_final.json").resolve()
+    assert art_settings.frozen_hashes_path == (target_artifacts / "manifest.json").resolve()
 
     ok, problems, xgb_hash = verify_frozen_artifacts(art_settings)
     assert ok, f"artifacts verification failed: {problems}"
@@ -108,15 +114,18 @@ def test_model_dir_default_and_override_paths(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_model_dir_rejects_tampered_and_missing_files(tmp_path: Path) -> None:
-    for fname in (
-        "xgb_final.json",
-        "final_model_meta.json",
-        "calibrator_isotonic.joblib",
-        "policy_thresholds.json",
-        "categories.json",
-        "manifest.json",
-    ):
-        shutil.copy2(ARTIFACTS_DIR / fname, tmp_path / fname)
+    if (ARTIFACTS_DIR / "xgb_final.json").exists():
+        for fname in (
+            "xgb_final.json",
+            "final_model_meta.json",
+            "calibrator_isotonic.joblib",
+            "policy_thresholds.json",
+            "categories.json",
+            "manifest.json",
+        ):
+            shutil.copy2(ARTIFACTS_DIR / fname, tmp_path / fname)
+    else:
+        write_synthetic_artifacts(tmp_path, manifest_name="manifest.json")
 
     tampered_settings = load_settings(
         load_env=False,
