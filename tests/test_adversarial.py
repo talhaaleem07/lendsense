@@ -42,9 +42,15 @@ def _fallback_policy_thresholds_in_ci(monkeypatch: pytest.MonkeyPatch, tmp_path:
         target = synth_thresh if Path(thresholds_path) == DEFAULT_POLICY_THRESHOLDS_PATH else thresholds_path
         return orig_loader(target, **kwargs)  # type: ignore[arg-type]
 
+    def _ci_agent_runtime(*args: object, **kwargs: object) -> AgentRuntime:
+        kwargs.setdefault("params", _ci_load_policy_params())
+        kwargs.setdefault("thresholds_path", synth_thresh)
+        return AgentRuntime(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(agent_params, "DEFAULT_POLICY_THRESHOLDS_PATH", synth_thresh)
     monkeypatch.setattr(agent_params, "load_policy_params", _ci_load_policy_params)
     monkeypatch.setattr(agent_nodes, "load_policy_params", _ci_load_policy_params)
-    monkeypatch.setattr(AgentRuntime.__dataclass_fields__["params"], "default_factory", _ci_load_policy_params)
+    monkeypatch.setattr(make_adversarial, "AgentRuntime", _ci_agent_runtime)
     monkeypatch.setitem(globals(), "load_policy_params", _ci_load_policy_params)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
