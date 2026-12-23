@@ -15,7 +15,7 @@ An end-to-end credit-risk underwriting prototype combining leak-free calibrated 
 - **API Backend:** `https://lendsense.onrender.com` *(backend service called server-to-server by the Vercel Next.js BFF with `X-Gateway-Key`; not for direct browser use)*
 - **Cold-Start Behavior:** After idle, the first request can take about a minute (59 s measured on 2026-12-22); warm `/health` verified at `432.3 ms` in [post_deploy_check.md](reports/post_deploy_check.md). The UI shows a `ServerWaking` recovery screen for up to `150 s`.
 - **Demo Access:** Available on request (`talhaaleem07@gmail.com`). A video walkthrough and screenshots are below.
-- **What the Demo Accepts:** `DEMO_MODE=true` accepts only `1–3` page PDFs (`<= 2 MB`) containing `"SYNTHETIC DOCUMENT - DEMO ONLY"`, including the `6` fictional sample applicants and slips in [web/public/demo](web/public/demo/samples.json), subject to a daily scoring quota (`DAILY_SCORE_LIMIT=100`).
+- **What the Demo Accepts:** `DEPLOYMENT_MODE=demo` (legacy `DEMO_MODE=true`) accepts only `1–3` page PDFs (`<= 2 MB`) containing `"SYNTHETIC DOCUMENT - DEMO ONLY"`, including the `6` fictional sample applicants and slips in [web/public/demo](web/public/demo/samples.json), subject to a daily scoring quota (`DAILY_SCORE_LIMIT=100`). For real-document deployments (`DEPLOYMENT_MODE=production`), see [privacy_notes.md](reports/privacy_notes.md).
 
 ---
 

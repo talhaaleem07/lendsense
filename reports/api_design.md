@@ -220,3 +220,10 @@ Both are derived from the graph output already persisted; the risk probability f
 - `GET /auth/me`: Returns `OfficerProfile` (`officer_id`, `email`, `full_name`, `role`, `active`, `must_change_password`, `last_login_at`, `password_changed_at`).
 - `POST /auth/change-password`: Authenticated; verifies `current_password`, enforces `PasswordPolicyConfig` on `new_password` (422 with machine code on failure), updates `password_changed_at`, revokes the current JWT `jti`, and appends `password_changed` to `audit_log`.
 - **CLI (`python -m api.manage`):** `create-officer --email --full-name --role`, `set-officer-email --officer-id --email`, `reset-password --email`, `deactivate-officer --email`, `list-officers` (emails/roles, no hashes).
+
+---
+
+## P2a Public Config & Hardened Document Upload
+
+- `GET /config` (public, no secrets): Returns `deployment_mode`, `demo_mode`, `samples_enabled`, `max_upload_bytes`, `max_pdf_pages`, `min_pdf_text_chars`, `password_policy`, `product_name`, `product_version`. Proxied via `GET /api/bff/config`.
+- `POST /applications/{id}/documents`: Enforces mode-aware limits (`2 MB`/`3 pages` in `demo`, `5 MB`/`10 pages` in `production`), rejects `document_encrypted`, `document_active_content`, `document_too_many_pages`, `document_no_text`, `document_quota_exceeded`, `document_scan_rejected`, and `demo_document_rejected` (in `demo` mode only), and deduplicates identical SHA-256 uploads within an application.

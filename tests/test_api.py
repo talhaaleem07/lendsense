@@ -534,7 +534,7 @@ def test_document_upload_demo_validation_and_versioning(
             headers=h1,
         )
         assert r_4pages.status_code == 422
-        assert r_4pages.json()["error"]["code"] == "demo_document_rejected"
+        assert r_4pages.json()["error"]["code"] == "document_too_many_pages"
 
         no_marker_pdf = _make_pdf_bytes(
             pages=1,
@@ -988,14 +988,20 @@ def test_extraction_path_guard_registration_and_demo_mode_gating(
     monkeypatch.undo()
 
     monkeypatch.setattr(extract, "ALLOWED_SLIP_DIRS", (extract.DEMO_SLIPS_DIR, extract.DEMO_ADVERSARIAL_SLIPS_DIR))
-    non_demo_uploads = tmp_path / "non_demo_uploads"
+    prod_uploads = tmp_path / "prod_uploads"
     _app, _cfg, _repo, _hdrs = _build_test_client(
         tmp_path / "nondemo",
         monkeypatch,
-        settings_overrides={"DEMO_MODE": "false", "UPLOAD_DIR": str(non_demo_uploads)},
+        settings_overrides={
+            "DEMO_MODE": "false",
+            "SAMPLES_ENABLED": "false",
+            "PRODUCTION_ACK_LLM_DATA": "I_CONFIRM_PAID_NO_TRAINING_LLM",
+            "PRODUCTION_ACK_PII": "I_CONFIRM_PII_CONTROLS",
+            "UPLOAD_DIR": str(prod_uploads),
+        },
     )
     with TestClient(_app):
-        assert non_demo_uploads.resolve() not in extract.ALLOWED_SLIP_DIRS
+        assert prod_uploads.resolve() in extract.ALLOWED_SLIP_DIRS
 
 
 # ---------------------------------------------------------------------------

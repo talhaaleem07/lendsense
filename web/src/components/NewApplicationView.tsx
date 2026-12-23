@@ -6,11 +6,13 @@ import { useRouter } from "next/navigation";
 import { AlertCircle, ChevronDown, ChevronRight, Download } from "lucide-react";
 import { bffRequest, BffClientError, isServerUnavailableError } from "@/lib/client-api";
 import type { DemoSampleItem } from "@/lib/demo-samples";
+import { usePublicConfig } from "@/lib/public-config";
 import {
   ApplicationCreateSchema,
   ApplicationDetailSchema,
   MODEL_INPUT_SPECS,
   type ModelInputsFormValues,
+  type PublicConfig,
 } from "@/lib/schemas";
 import { RateLimitCountdown, useRateLimitCountdown } from "@/components/RateLimitCountdown";
 import { useServerStatus } from "@/components/ServerWaking";
@@ -33,10 +35,11 @@ const ORDERED_FIELD_KEYS = [
   ...MODEL_INPUT_SPECS.map((s) => `model_inputs.${s.key}`),
 ] as const;
 
-export function NewApplicationView() {
+export function NewApplicationView({ configOverride }: { configOverride?: PublicConfig } = {}) {
   const router = useRouter();
   const { pushToast } = useToast();
   const { triggerWaking } = useServerStatus();
+  const config = usePublicConfig(configOverride);
 
   const [samples, setSamples] = useState<DemoSampleItem[]>([]);
   const [selectedSampleId, setSelectedSampleId] = useState("");
@@ -62,6 +65,9 @@ export function NewApplicationView() {
   useRateLimitCountdown(rateLimitSeconds, setRateLimitSeconds);
 
   useEffect(() => {
+    if (!config.samples_enabled) {
+      return;
+    }
     let active = true;
     fetch("/demo/samples.json", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : []))
@@ -76,9 +82,10 @@ export function NewApplicationView() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [config.samples_enabled]);
 
-  const selectedSample = samples.find((s) => s.sample_id === selectedSampleId) ?? null;
+  const visibleSamples = config.samples_enabled ? samples : [];
+  const selectedSample = visibleSamples.find((s) => s.sample_id === selectedSampleId) ?? null;
 
   const applySample = (sampleId: string) => {
     setSelectedSampleId(sampleId);
@@ -281,7 +288,9 @@ export function NewApplicationView() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">New application</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Enter applicant details or load one of the 6 curated fictional demo samples.
+            {config.samples_enabled
+              ? "Enter applicant details or load one of the 6 curated fictional demo samples."
+              : "Enter applicant and loan details for underwriting."}
           </p>
         </div>
         <Link
@@ -292,7 +301,8 @@ export function NewApplicationView() {
         </Link>
       </div>
 
-      {/* Fictional sample preset selector + matching slip download */}
+      {/* Fictional sample preset selector + matching slip download (demo mode only) */}
+      {config.samples_enabled && (
       <Card
         title="Fictional Demo Presets"
         description="Optional shortcut to populate synthetic applicant values and download the paired PDF salary slip."
@@ -305,7 +315,7 @@ export function NewApplicationView() {
               onChange={(e) => applySample(e.target.value)}
               options={[
                 { value: "", label: "Select a fictional demo sample..." },
-                ...samples.map((s) => ({
+                ...visibleSamples.map((s) => ({
                   value: s.sample_id,
                   label: `${s.sample_id} — ${s.scenario} (${s.form.full_name})`,
                 })),
@@ -324,6 +334,7 @@ export function NewApplicationView() {
           )}
         </div>
       </Card>
+      )}
 
       <Card title="Applicant & Loan Details">
         <form onSubmit={handleSubmit} noValidate className="space-y-6">
@@ -470,7 +481,7 @@ export function NewApplicationView() {
               onClick={() => setShowModelInputs((prev) => !prev)}
               className="flex w-full items-center justify-between text-left text-sm font-semibold text-slate-900 cursor-pointer"
             >
-              <span>Model inputs (demo)</span>
+              <span>{config.demo_mode ? "Model inputs (demo)" : "Model inputs"}</span>
               {showModelInputs ? (
                 <ChevronDown className="h-4 w-4 text-slate-600" aria-hidden="true" />
               ) : (

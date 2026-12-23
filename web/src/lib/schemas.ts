@@ -296,6 +296,28 @@ export const ChangePasswordResponseSchema = z.object({
   password_changed_at: z.string(),
 });
 
+export const PasswordPolicySchema = z.object({
+  min_length: z.number().int(),
+  max_length: z.number().int(),
+  require_uppercase: z.boolean(),
+  require_special: z.boolean(),
+  denylist_enabled: z.boolean(),
+  special_chars: z.string(),
+});
+
+export const PublicConfigSchema = z.object({
+  deployment_mode: z.enum(["demo", "production"]),
+  demo_mode: z.boolean(),
+  samples_enabled: z.boolean(),
+  max_upload_bytes: z.number().int().positive(),
+  max_pdf_pages: z.number().int().positive(),
+  min_pdf_text_chars: z.number().int().positive(),
+  password_policy: PasswordPolicySchema,
+  product_name: z.string(),
+  product_version: z.string(),
+});
+export type PublicConfig = z.infer<typeof PublicConfigSchema>;
+
 export const DocumentMetadataSchema = z.object({
   document_id: z.string(),
   application_id: z.string(),

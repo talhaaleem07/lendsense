@@ -9,11 +9,11 @@ import {
   sanitizeRequestId,
   validateCsrfRequest,
 } from "@/lib/bff-security";
-import { MAX_UPLOAD_BYTES, SESSION_COOKIE_NAME } from "@/lib/constants";
+import { MAX_BFF_UPLOAD_BYTES, SESSION_COOKIE_NAME } from "@/lib/constants";
 
 export const maxDuration = 60;
 
-const MULTIPART_OVERHEAD_LIMIT = MAX_UPLOAD_BYTES + 128 * 1024;
+const MULTIPART_OVERHEAD_LIMIT = MAX_BFF_UPLOAD_BYTES + 128 * 1024;
 const JSON_BODY_LIMIT = 256 * 1024;
 
 async function readStreamWithLimit(
@@ -185,11 +185,11 @@ async function handleBff(
         }
       );
     }
-    if (fileEntry.size > MAX_UPLOAD_BYTES) {
+    if (fileEntry.size > MAX_BFF_UPLOAD_BYTES) {
       return NextResponse.json(
         buildSafeErrorEnvelope(
           "payload_too_large",
-          "Uploaded file exceeds the 2 MB maximum limit.",
+          "Uploaded file exceeds the BFF maximum size limit.",
           reqId
         ),
         {

@@ -46,6 +46,12 @@ from api.errors import (
     ConflictError,
     DecisionRefusedError,
     DemoDocumentRejectedError,
+    DocumentActiveContentError,
+    DocumentEncryptedError,
+    DocumentNoTextError,
+    DocumentQuotaExceededError,
+    DocumentScanRejectedError,
+    DocumentTooManyPagesError,
     InvalidStateError,
     NotFoundError,
     PayloadTooLargeError,
@@ -98,6 +104,7 @@ from api.schemas import (
     PolicyRuleItem,
     PolicyRulesListResponse,
     PolicyThresholdsDisplay,
+    PublicConfigResponse,
     ReviewPacket,
     RiskFactor,
     ScoreAcceptedResponse,
@@ -184,6 +191,52 @@ async def _read_upload_bounded(upload: UploadFile, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
+_ACTIVE_PDF_TOKEN_RE = re.compile(
+    rb"/(?:JavaScript|JS|Launch|EmbeddedFile|RichMedia|AA)\b"
+)
+_OPEN_ACTION_RE = re.compile(rb"/OpenAction\s*(?:<<|\d+\s+\d+\s+R)")
+
+
+def _scan_pdf_active_content(raw_bytes: bytes, reader: PdfReader) -> bool:
+    """Return True if the PDF contains disallowed active content or embedded files."""
+    if _ACTIVE_PDF_TOKEN_RE.search(raw_bytes) or _OPEN_ACTION_RE.search(raw_bytes):
+        return True
+    try:
+        root = reader.trailer.get("/Root")
+        if hasattr(root, "get_object"):
+            root = root.get_object()
+        if isinstance(root, dict):
+            if "/OpenAction" in root or "/AA" in root:
+                oa = root.get("/OpenAction")
+                if hasattr(oa, "get_object"):
+                    oa = oa.get_object()
+                if "/AA" in root or isinstance(oa, dict):
+                    return True
+            names = root.get("/Names")
+            if hasattr(names, "get_object"):
+                names = names.get_object()
+            if isinstance(names, dict) and ("/JavaScript" in names or "/EmbeddedFiles" in names):
+                return True
+        for page in reader.pages:
+            if "/AA" in page:
+                return True
+            annots = page.get("/Annots")
+            if hasattr(annots, "get_object"):
+                annots = annots.get_object()
+            if isinstance(annots, list):
+                for annot in annots:
+                    obj = annot.get_object() if hasattr(annot, "get_object") else annot
+                    if isinstance(obj, dict):
+                        act = obj.get("/A")
+                        if hasattr(act, "get_object"):
+                            act = act.get_object()
+                        if isinstance(act, dict) and act.get("/S") in ("/JavaScript", "/Launch", "/RichMedia"):
+                            return True
+    except Exception:
+        return True
+    return False
+
+
 def _validate_pdf_bytes(
     raw_bytes: bytes,
     *,
@@ -194,7 +247,9 @@ def _validate_pdf_bytes(
     settings: Settings,
 ) -> DocumentRecord:
     if len(raw_bytes) == 0:
-        raise DemoDocumentRejectedError("Uploaded file is empty.")
+        if settings.demo_mode:
+            raise DemoDocumentRejectedError("Uploaded file is empty.")
+        raise DocumentNoTextError("Uploaded file is empty.")
     if len(raw_bytes) > settings.max_upload_bytes:
         raise PayloadTooLargeError(
             f"Uploaded file exceeds maximum allowed size of {settings.max_upload_bytes} bytes."
@@ -211,14 +266,33 @@ def _validate_pdf_bytes(
 
     try:
         reader = PdfReader(io.BytesIO(raw_bytes))
+    except Exception:
+        raise UnsupportedMediaTypeError("Uploaded file could not be parsed as a valid PDF.") from None
+
+    if getattr(reader, "is_encrypted", False):
+        raise DocumentEncryptedError(
+            "Encrypted or password-protected PDFs are not supported. Upload an unlocked PDF."
+        )
+
+    if _scan_pdf_active_content(raw_bytes, reader):
+        raise DocumentActiveContentError(
+            "Uploaded PDF contains disallowed active content (JavaScript, actions, or embedded files)."
+        )
+
+    try:
         page_count = len(reader.pages)
         extracted_text = "\n".join((page.extract_text() or "") for page in reader.pages)
     except Exception:
         raise UnsupportedMediaTypeError("Uploaded file could not be parsed as a valid PDF.") from None
 
-    if page_count < 1 or page_count > 3:
-        raise DemoDocumentRejectedError(
-            f"Uploaded PDF must have between 1 and 3 pages (received {page_count})."
+    if page_count < 1 or page_count > settings.max_pdf_pages:
+        raise DocumentTooManyPagesError(
+            f"Uploaded PDF must have between 1 and {settings.max_pdf_pages} pages (received {page_count})."
+        )
+
+    if len(extracted_text.strip()) < settings.min_pdf_text_chars:
+        raise DocumentNoTextError(
+            "Uploaded PDF has no selectable text. Scanned or image-only PDFs are not supported yet (no OCR)."
         )
 
     collapsed_text = " ".join(extracted_text.split())
@@ -989,6 +1063,27 @@ def create_app(
             embedding_model=emb_model,
         )
 
+    @app_instance.get("/config", response_model=PublicConfigResponse, tags=["System"])
+    async def public_config(svc: AppServices = Depends(get_services)) -> PublicConfigResponse:
+        return PublicConfigResponse(
+            deployment_mode=svc.settings.deployment_mode,
+            demo_mode=svc.settings.demo_mode,
+            samples_enabled=svc.settings.samples_enabled,
+            max_upload_bytes=svc.settings.max_upload_bytes,
+            max_pdf_pages=svc.settings.max_pdf_pages,
+            min_pdf_text_chars=svc.settings.min_pdf_text_chars,
+            password_policy=PasswordPolicyResponse(
+                min_length=svc.settings.password_min_length,
+                max_length=svc.settings.password_max_length,
+                require_uppercase=svc.settings.password_require_uppercase,
+                require_special=svc.settings.password_require_special,
+                denylist_enabled=svc.settings.password_denylist_enabled,
+                special_chars=PASSWORD_SPECIAL_CHARS,
+            ),
+            product_name="LendSense",
+            product_version="0.21.0",
+        )
+
     # ------------------------------------------------------------------
     # Authentication (/auth/login, /auth/me, /auth/logout)
     # ------------------------------------------------------------------
@@ -1464,6 +1559,30 @@ def create_app(
             uploaded_by=current.officer_id,
             settings=svc.settings,
         )
+        scan_res = svc.document_scanner.scan(raw_bytes, upload_dir=svc.settings.upload_dir)
+        if not scan_res.clean:
+            raise DocumentScanRejectedError(
+                "Uploaded PDF failed security scanning.",
+                details={"reason": scan_res.reason or "rejected"},
+            )
+
+        existing_docs = repo.list_documents(application_id)
+        for existing in existing_docs:
+            if existing.sha256 == doc_rec.sha256:
+                meta = _doc_to_schema(existing)
+                assert meta is not None
+                return meta
+
+        if len(existing_docs) >= svc.settings.max_documents_per_app:
+            raise DocumentQuotaExceededError(
+                f"Application has reached the maximum of {svc.settings.max_documents_per_app} document versions."
+            )
+        total_bytes = sum(d.size_bytes for d in existing_docs) + doc_rec.size_bytes
+        if total_bytes > svc.settings.max_app_storage_bytes:
+            raise DocumentQuotaExceededError(
+                f"Application storage quota ({svc.settings.max_app_storage_bytes} bytes) exceeded."
+            )
+
         saved = repo.add_document(application_id, doc_rec)
         repo.append_audit_event(
             actor=current.officer_id,

@@ -156,6 +156,20 @@ class PasswordPolicyResponse(StrictSchema):
     special_chars: str
 
 
+class PublicConfigResponse(StrictSchema):
+    """Public non-secret runtime configuration for the web UI."""
+
+    deployment_mode: Literal["demo", "production"]
+    demo_mode: bool
+    samples_enabled: bool
+    max_upload_bytes: int
+    max_pdf_pages: int
+    min_pdf_text_chars: int
+    password_policy: PasswordPolicyResponse
+    product_name: str = "LendSense"
+    product_version: str = "0.21.0"
+
+
 class ChangePasswordRequest(StrictSchema):
     """Authenticated officer password-change request."""
 

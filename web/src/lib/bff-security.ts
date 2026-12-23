@@ -38,6 +38,12 @@ const SAFE_ERROR_CODES = new Set([
   "common_password",
   "invalid_format",
   "demo_document_rejected",
+  "document_encrypted",
+  "document_active_content",
+  "document_no_text",
+  "document_too_many_pages",
+  "document_quota_exceeded",
+  "document_scan_rejected",
   "decision_refused",
   "rate_limited",
   "daily_quota_reached",
@@ -165,6 +171,16 @@ export function matchBffRoute(
   if (m === "GET" && segments.length === 1 && segments[0] === "health") {
     return {
       upstreamPath: "/health",
+      requiresAuth: false,
+      isMultipartUpload: false,
+      allowedQueryKeys: [],
+      timeoutMs: 12_000,
+    };
+  }
+
+  if (m === "GET" && segments.length === 1 && segments[0] === "config") {
+    return {
+      upstreamPath: "/config",
       requiresAuth: false,
       isMultipartUpload: false,
       allowedQueryKeys: [],

@@ -168,6 +168,36 @@ class DemoDocumentRejectedError(APIError):
     code = "demo_document_rejected"
 
 
+class DocumentEncryptedError(APIError):
+    status_code = 422
+    code = "document_encrypted"
+
+
+class DocumentActiveContentError(APIError):
+    status_code = 422
+    code = "document_active_content"
+
+
+class DocumentNoTextError(APIError):
+    status_code = 422
+    code = "document_no_text"
+
+
+class DocumentTooManyPagesError(APIError):
+    status_code = 422
+    code = "document_too_many_pages"
+
+
+class DocumentQuotaExceededError(APIError):
+    status_code = 422
+    code = "document_quota_exceeded"
+
+
+class DocumentScanRejectedError(APIError):
+    status_code = 422
+    code = "document_scan_rejected"
+
+
 class DecisionRefusedError(APIError):
     status_code = 422
     code = "decision_refused"

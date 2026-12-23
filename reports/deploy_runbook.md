@@ -146,6 +146,15 @@ $env:CHECK_PASSWORD="<test-officer-password>"
 1. **Apply additive migration `003_email_auth.sql`** to `app` schema (`python -m api.manage migrate`).
 2. **Assign emails to existing accounts** before deploying the new API (`python -m api.manage set-officer-email --officer-id <ID> --email <EMAIL>` for `officer1`, `officer2`, `senior1`, `senior2`, `admin1`; verify with `python -m api.manage list-officers`).
 3. **Deploy Render API and Vercel Web together** (ensuring `PASSWORD_MIN_LENGTH=8`, `PASSWORD_MAX_LENGTH=12`, `PASSWORD_REQUIRE_UPPERCASE=true`, `PASSWORD_REQUIRE_SPECIAL=true`, `PASSWORD_DENYLIST_ENABLED=true` are set in Render).
+
+---
+
+## 13. Running a Separate Production Environment (P2a)
+
+1. Provision a **separate** Neon Postgres database/schema, Render service, and **paid billing-enabled** Gemini API key (with non-training terms verified; see [privacy_notes.md](privacy_notes.md)).
+2. Apply migrations including `004_document_limits.sql` (`python -m api.manage migrate`).
+3. Set `DEPLOYMENT_MODE=production`, `SAMPLES_ENABLED=false`, `DEMO_LOGIN_HINT=false`, `PRODUCTION_ACK_LLM_DATA=I_CONFIRM_PAID_NO_TRAINING_LLM`, and `PRODUCTION_ACK_PII=I_CONFIRM_PII_CONTROLS` (do not set `DEMO_MODE=true`).
+4. Optionally configure `ANTIVIRUS_COMMAND`, `MAX_UPLOAD_BYTES` (default `5242880`), `MAX_PDF_PAGES` (default `10`), and `MAX_DOCUMENTS_PER_APP` (default `20`).
 | Neon connection error / timeout | Neon free-tier compute auto-suspended | Retry after 3–5 s; verify pooled (`-pooler`) `DATABASE_URL`. |
 | Gemini `429` / template fallback | Free-tier Gemini quota hit | Template memo fallback still completes scoring cleanly. |
 | CSP script error in browser | Missing nonce on custom script | Verify `web/src/proxy.ts` is active and no inline `<script>` lacks `nonce`. |

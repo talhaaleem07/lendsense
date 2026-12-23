@@ -24,7 +24,8 @@ import {
 } from "lucide-react";
 import { clsx } from "clsx";
 import { bffRequest, BffClientError, isServerUnavailableError } from "@/lib/client-api";
-import { isUnderwriterRole, MAX_UPLOAD_BYTES } from "@/lib/constants";
+import { isUnderwriterRole } from "@/lib/constants";
+import { usePublicConfig } from "@/lib/public-config";
 import {
   formatAuditEventSentence,
   formatBytes,
@@ -40,6 +41,7 @@ import {
   ScoreEndpointResponseSchema,
   type ApplicationDetail,
   type AuditEvent,
+  type PublicConfig,
 } from "@/lib/schemas";
 import { RateLimitCountdown, useRateLimitCountdown } from "@/components/RateLimitCountdown";
 import { useServerStatus } from "@/components/ServerWaking";
@@ -79,6 +81,7 @@ export function ApplicationDetailView({
   initialTab = "summary",
   pollIntervalMs = 2000,
   maxPollDurationMs = 180_000,
+  configOverride,
 }: {
   applicationId: string;
   officerId?: string;
@@ -86,10 +89,13 @@ export function ApplicationDetailView({
   initialTab?: string;
   pollIntervalMs?: number;
   maxPollDurationMs?: number;
+  configOverride?: PublicConfig;
 }) {
   const router = useRouter();
   const { pushToast } = useToast();
   const { triggerWaking, markReady } = useServerStatus();
+  const config = usePublicConfig(configOverride);
+  const maxUploadMb = Math.round((config.max_upload_bytes / (1024 * 1024)) * 10) / 10;
 
   const [detail, setDetail] = useState<ApplicationDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -300,8 +306,8 @@ export function ApplicationDetailView({
       setUploadError("Selected file is empty.");
       return;
     }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setUploadError("File exceeds the 2 MB maximum upload size limit.");
+    if (file.size > config.max_upload_bytes) {
+      setUploadError(`File exceeds the ${maxUploadMb} MB maximum upload size limit.`);
       return;
     }
 
@@ -331,13 +337,25 @@ export function ApplicationDetailView({
         } else if (err.status === 429) {
           setRateLimitSeconds(err.retryAfterSeconds ?? 30);
         } else if (err.status === 413) {
-          setUploadError("Upload rejected (413): File exceeds the 2 MB size limit.");
+          setUploadError(`Upload rejected (413): File exceeds the ${maxUploadMb} MB size limit.`);
         } else if (err.status === 415) {
           setUploadError("Upload rejected (415): File must be a valid PDF document.");
         } else if (err.code === "demo_document_rejected") {
           setUploadError(
-            "Only synthetic demo documents are accepted. Uploaded PDFs must be 1–3 pages and contain the exact marker \"SYNTHETIC DOCUMENT - DEMO ONLY\"."
+            `Only synthetic demo documents are accepted. Uploaded PDFs must be 1–${config.max_pdf_pages} pages and contain the exact marker "SYNTHETIC DOCUMENT - DEMO ONLY".`
           );
+        } else if (err.code === "document_encrypted") {
+          setUploadError("Encrypted or password-protected PDFs are not supported. Upload an unlocked PDF.");
+        } else if (err.code === "document_active_content") {
+          setUploadError("Uploaded PDF contains disallowed active content (JavaScript, actions, or embedded files).");
+        } else if (err.code === "document_no_text") {
+          setUploadError("Uploaded PDF has no selectable text. Scanned or image-only PDFs are not supported yet (no OCR).");
+        } else if (err.code === "document_too_many_pages") {
+          setUploadError(`Uploaded PDF exceeds the ${config.max_pdf_pages}-page limit.`);
+        } else if (err.code === "document_quota_exceeded") {
+          setUploadError("Application document storage quota exceeded.");
+        } else if (err.code === "document_scan_rejected") {
+          setUploadError("Uploaded PDF failed security scanning.");
         } else if (err.status === 409) {
           setUploadError(`Cannot upload right now: ${err.message}`);
         } else if (isServerUnavailableError(err)) {
@@ -678,8 +696,12 @@ export function ApplicationDetailView({
       )}
 
       <Card
-        title="Salary Slip Upload (Demo Mode)"
-        description="Upload a 1–3 page synthetic PDF salary slip (max 2 MB) bearing the demo marker."
+        title={config.demo_mode ? "Salary Slip Upload (Demo Mode)" : "Salary Slip Upload"}
+        description={
+          config.demo_mode
+            ? `Upload a 1–${config.max_pdf_pages} page synthetic PDF salary slip (max ${maxUploadMb} MB) bearing the demo marker.`
+            : `Upload a 1–${config.max_pdf_pages} page PDF salary slip (max ${maxUploadMb} MB) with selectable text.`
+        }
       >
         <div className="space-y-4">
           {uploadError && (
@@ -739,7 +761,9 @@ export function ApplicationDetailView({
                 : "Drag and drop PDF here, or click / press Enter to select a file"}
             </p>
             <p className="mt-1 text-xs text-slate-600">
-              PDF only • Max 2 MB • Must include &ldquo;SYNTHETIC DOCUMENT - DEMO ONLY&rdquo;
+              {config.demo_mode
+                ? `PDF only • Max ${maxUploadMb} MB • Must include “SYNTHETIC DOCUMENT - DEMO ONLY”`
+                : `PDF only • Max ${maxUploadMb} MB • 1–${config.max_pdf_pages} pages • Selectable text required (no scans)`}
             </p>
           </div>
 
@@ -753,7 +777,9 @@ export function ApplicationDetailView({
                   </span>
                   <Badge tone="info">Version {detail.latest_document.version}</Badge>
                 </div>
-                <Badge tone="success">Demo marker verified</Badge>
+                {config.demo_mode && detail.latest_document.demo_marker_verified && (
+                  <Badge tone="success">Demo marker verified</Badge>
+                )}
               </div>
               <dl className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
                 <div>

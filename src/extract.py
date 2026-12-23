@@ -26,6 +26,7 @@ DEMO_ADVERSARIAL_SLIPS_DIR = (PROJECT_ROOT / "demo" / "adversarial_slips").resol
 FORBIDDEN_SLIP_ROOTS: tuple[Path, ...] = (
     (PROJECT_ROOT / "data").resolve(),
     (PROJECT_ROOT / "models").resolve(),
+    (PROJECT_ROOT / "mlruns").resolve(),
 )
 ALLOWED_SLIP_DIRS: tuple[Path, ...] = (DEMO_SLIPS_DIR, DEMO_ADVERSARIAL_SLIPS_DIR)
 

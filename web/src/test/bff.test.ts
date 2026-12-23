@@ -8,7 +8,7 @@ import {
   matchBffRoute,
   validateCsrfRequest,
 } from "@/lib/bff-security";
-import { CSRF_HEADER_NAME, CSRF_HEADER_VALUE, MAX_UPLOAD_BYTES, SESSION_COOKIE_NAME } from "@/lib/constants";
+import { CSRF_HEADER_NAME, CSRF_HEADER_VALUE, MAX_BFF_UPLOAD_BYTES, SESSION_COOKIE_NAME } from "@/lib/constants";
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { POST as logoutPost } from "@/app/api/auth/logout/route";
 import { GET as meGet } from "@/app/api/auth/me/route";
@@ -210,7 +210,7 @@ describe("BFF Allow-List, Session Cookies, CSRF, and Upstream Proxy Isolation", 
     expect(resLogout.headers.get("set-cookie")).toContain("Max-Age=0");
   });
 
-  it("rejects oversized multipart upload >2MB early with 413 without calling upstream", async () => {
+  it("rejects oversized multipart upload >10MB early with 413 without calling upstream", async () => {
     let upstreamCalled = false;
     server.use(
       http.post(`${UPSTREAM_BASE}/applications/APP-1/documents`, () => {
@@ -219,7 +219,7 @@ describe("BFF Allow-List, Session Cookies, CSRF, and Upstream Proxy Isolation", 
       })
     );
 
-    const oversized = new Uint8Array(MAX_UPLOAD_BYTES + 1024);
+    const oversized = new Uint8Array(MAX_BFF_UPLOAD_BYTES + 1024);
     const fd = new FormData();
     fd.append("file", new File([oversized], "big.pdf", { type: "application/pdf" }));
 

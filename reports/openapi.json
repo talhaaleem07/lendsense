@@ -137,6 +137,137 @@
         }
       }
     },
+    "/config": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Public Config",
+        "operationId": "public_config_config_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicConfigResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request Entity Too Large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Gateway Timeout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/auth/login": {
       "post": {
         "tags": [
@@ -4113,6 +4244,64 @@
         ],
         "title": "PolicyThresholdsDisplay",
         "description": "Model risk band boundary cutoffs expressed in percent for UI display."
+      },
+      "PublicConfigResponse": {
+        "properties": {
+          "deployment_mode": {
+            "type": "string",
+            "enum": [
+              "demo",
+              "production"
+            ],
+            "title": "Deployment Mode"
+          },
+          "demo_mode": {
+            "type": "boolean",
+            "title": "Demo Mode"
+          },
+          "samples_enabled": {
+            "type": "boolean",
+            "title": "Samples Enabled"
+          },
+          "max_upload_bytes": {
+            "type": "integer",
+            "title": "Max Upload Bytes"
+          },
+          "max_pdf_pages": {
+            "type": "integer",
+            "title": "Max Pdf Pages"
+          },
+          "min_pdf_text_chars": {
+            "type": "integer",
+            "title": "Min Pdf Text Chars"
+          },
+          "password_policy": {
+            "$ref": "#/components/schemas/PasswordPolicyResponse"
+          },
+          "product_name": {
+            "type": "string",
+            "title": "Product Name",
+            "default": "LendSense"
+          },
+          "product_version": {
+            "type": "string",
+            "title": "Product Version",
+            "default": "0.21.0"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "deployment_mode",
+          "demo_mode",
+          "samples_enabled",
+          "max_upload_bytes",
+          "max_pdf_pages",
+          "min_pdf_text_chars",
+          "password_policy"
+        ],
+        "title": "PublicConfigResponse",
+        "description": "Public non-secret runtime configuration for the web UI."
       },
       "ReviewPacket": {
         "properties": {

@@ -299,6 +299,9 @@ class Repository(Protocol):
     def get_latest_document(self, application_id: str) -> DocumentRecord | None:
         ...
 
+    def list_documents(self, application_id: str) -> list[DocumentRecord]:
+        ...
+
     def claim_for_scoring(
         self,
         application_id: str,
@@ -633,6 +636,11 @@ class InMemoryRepository:
             if not docs:
                 return None
             return replace(docs[-1])
+
+    def list_documents(self, application_id: str) -> list[DocumentRecord]:
+        with self._lock:
+            docs = self._docs.get(application_id) or []
+            return [replace(d) for d in docs]
 
     def claim_for_scoring(
         self,
@@ -1611,6 +1619,18 @@ class SqliteRepository:
                 (application_id,),
             ).fetchone()
             return self._row_to_doc(row) if row is not None else None
+
+    def list_documents(self, application_id: str) -> list[DocumentRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM documents
+                WHERE application_id = ?
+                ORDER BY version ASC
+                """,
+                (application_id,),
+            ).fetchall()
+            return [self._row_to_doc(r) for r in rows]
 
     def claim_for_scoring(
         self,
@@ -2785,6 +2805,22 @@ class PostgresRepository:
                 (application_id,),
             ).fetchone()
             return self._row_to_doc(row) if row is not None else None
+
+        return self._run_with_conn_retry(_op)
+
+    def list_documents(self, application_id: str) -> list[DocumentRecord]:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> list[DocumentRecord]:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM {s}.documents
+                WHERE application_id = %s
+                ORDER BY version ASC
+                """,
+                (application_id,),
+            ).fetchall()
+            return [self._row_to_doc(r) for r in rows]
 
         return self._run_with_conn_retry(_op)
 

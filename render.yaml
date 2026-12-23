@@ -13,6 +13,8 @@ services:
     autoDeploy: false
     numInstances: 1
     envVars:
+      - key: DEPLOYMENT_MODE
+        value: demo
       - key: DEMO_MODE
         value: "true"
       - key: DOCS_ENABLED

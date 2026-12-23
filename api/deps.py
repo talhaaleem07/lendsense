@@ -54,7 +54,12 @@ from api.security import (
     decode_access_token,
     require_officer_roles,
 )
-from api.storage import sweep_stale_temp_pdfs
+from api.storage import (
+    CommandDocumentScanner,
+    DocumentScanner,
+    NullDocumentScanner,
+    sweep_stale_temp_pdfs,
+)
 from src.extract import register_allowed_slip_dir
 from src.llm import LLMClient
 from src.policy_docs import parse_rules
@@ -153,6 +158,7 @@ class ServiceOverrides:
     rate_limiter: SlidingWindowRateLimiter | None = None
     clock: Callable[[], float] | None = None
     mono_clock: Callable[[], float] | None = None
+    document_scanner: DocumentScanner | None = None
 
 
 @dataclass
@@ -191,6 +197,7 @@ class AppServices:
     mono_clock: Callable[[], float] = time.monotonic
     process_started_mono: float = field(default_factory=time.monotonic)
     drift_reference: dict[str, Any] | None = None
+    document_scanner: DocumentScanner = field(default_factory=NullDocumentScanner)
 
     def now_dt(self) -> datetime:
         return datetime.fromtimestamp(float(self.clock()), tz=timezone.utc)
@@ -233,11 +240,21 @@ def build_app_services(
             settings.web_concurrency,
         )
 
-    if settings.demo_mode:
-        register_allowed_slip_dir(settings.upload_dir)
-        swept = sweep_stale_temp_pdfs(settings.upload_dir)
-        if swept:
-            logger.info("swept_stale_temp_pdfs count=%d", swept)
+    # Register upload_dir in BOTH demo and production modes (P2a path guard fix)
+    register_allowed_slip_dir(settings.upload_dir)
+    swept = sweep_stale_temp_pdfs(settings.upload_dir)
+    if swept:
+        logger.info("swept_stale_temp_pdfs count=%d", swept)
+
+    scanner: DocumentScanner = (
+        ov.document_scanner
+        if ov.document_scanner is not None
+        else (
+            CommandDocumentScanner(settings.antivirus_command)
+            if settings.antivirus_command
+            else NullDocumentScanner()
+        )
+    )
 
     if settings.artifacts_source == "github_release":
         fetch_target = settings.model_dir or settings.artifacts_dir
@@ -449,6 +466,7 @@ def build_app_services(
         mono_clock=mono_clock,
         process_started_mono=float(mono_clock()),
         drift_reference=load_drift_reference(settings.model_dir, PROJECT_ROOT),
+        document_scanner=scanner,
     )
 
 

@@ -20,7 +20,10 @@ _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 _FORBIDDEN_UPLOAD_ROOTS = (
     (PROJECT_ROOT / "data").resolve(),
     (PROJECT_ROOT / "models").resolve(),
+    (PROJECT_ROOT / "mlruns").resolve(),
 )
+PRODUCTION_ACK_LLM_DATA_VALUE = "I_CONFIRM_PAID_NO_TRAINING_LLM"
+PRODUCTION_ACK_PII_VALUE = "I_CONFIRM_PII_CONTROLS"
 
 
 def _parse_bool(raw: Any, *, name: str, default: bool) -> bool:
@@ -97,7 +100,12 @@ def _resolve_path(raw: Any, default: Path) -> Path:
 class Settings:
     """Validated runtime settings for the Day 20 FastAPI service."""
 
+    deployment_mode: Literal["demo", "production"] = "demo"
     demo_mode: bool = True
+    samples_enabled: bool = True
+    demo_login_hint: bool = False
+    production_ack_llm_data: str = ""
+    production_ack_pii: str = ""
     upload_dir: Path = (PROJECT_ROOT / "api_uploads").resolve()
     db_schema: str = "app"
     repository_backend: Literal["postgres", "sqlite", "memory"] = "sqlite"
@@ -116,6 +124,11 @@ class Settings:
     cors_origins: tuple[str, ...] = ("http://localhost:3000",)
     docs_enabled: bool = True
     max_upload_bytes: int = 2 * 1024 * 1024
+    max_pdf_pages: int = 3
+    min_pdf_text_chars: int = 30
+    max_documents_per_app: int = 20
+    max_app_storage_bytes: int = 50 * 1024 * 1024
+    antivirus_command: str = ""
     max_concurrent_scoring: int = 2
     score_timeout_seconds: float = 120.0
     score_stale_minutes: float = 10.0
@@ -153,7 +166,8 @@ class Settings:
 
     def __repr__(self) -> str:
         return (
-            f"Settings(demo_mode={self.demo_mode}, db_schema={self.db_schema!r}, "
+            f"Settings(deployment_mode={self.deployment_mode!r}, demo_mode={self.demo_mode}, "
+            f"db_schema={self.db_schema!r}, "
             f"repository_backend={self.repository_backend!r}, "
             f"checkpoint_backend={self.checkpoint_backend!r}, "
             f"docs_enabled={self.docs_enabled}, allow_degraded={self.allow_degraded})"
@@ -230,10 +244,38 @@ def validate_startup_config(settings: Settings) -> Settings:
         if resolved == data_root or resolved.is_relative_to(data_root):
             raise ValueError(f"{p_name} must never reside under data/.")
 
+    if settings.deployment_mode not in ("demo", "production"):
+        raise ValueError(f"Unsupported DEPLOYMENT_MODE: {settings.deployment_mode!r}")
+    if settings.demo_mode != (settings.deployment_mode == "demo"):
+        raise ValueError("demo_mode must match deployment_mode == 'demo'.")
+    if settings.deployment_mode == "production":
+        if settings.production_ack_llm_data != PRODUCTION_ACK_LLM_DATA_VALUE:
+            raise ValueError(
+                "Refusing production startup: PRODUCTION_ACK_LLM_DATA must equal "
+                f"{PRODUCTION_ACK_LLM_DATA_VALUE!r}."
+            )
+        if settings.production_ack_pii != PRODUCTION_ACK_PII_VALUE:
+            raise ValueError(
+                "Refusing production startup: PRODUCTION_ACK_PII must equal "
+                f"{PRODUCTION_ACK_PII_VALUE!r}."
+            )
+        if settings.demo_login_hint:
+            raise ValueError("Refusing production startup: DEMO_LOGIN_HINT must be false in production.")
+        if settings.samples_enabled:
+            raise ValueError("Refusing production startup: SAMPLES_ENABLED must be false in production.")
+
     if any(origin == "*" for origin in settings.cors_origins):
         raise ValueError("CORS_ORIGINS cannot include wildcard '*'.")
     if settings.max_upload_bytes <= 0:
         raise ValueError("MAX_UPLOAD_BYTES must be positive.")
+    if settings.max_pdf_pages < 1:
+        raise ValueError("MAX_PDF_PAGES must be >= 1.")
+    if settings.min_pdf_text_chars < 1:
+        raise ValueError("MIN_PDF_TEXT_CHARS must be >= 1.")
+    if settings.max_documents_per_app < 1:
+        raise ValueError("MAX_DOCUMENTS_PER_APP must be >= 1.")
+    if settings.max_app_storage_bytes < settings.max_upload_bytes:
+        raise ValueError("MAX_APP_STORAGE_BYTES must be >= MAX_UPLOAD_BYTES.")
     if settings.max_concurrent_scoring < 1:
         raise ValueError("MAX_CONCURRENT_SCORING must be >= 1.")
     if settings.score_timeout_seconds <= 0:
@@ -312,8 +354,34 @@ def load_settings(
     db_schema_raw = str(_get("DB_SCHEMA") or "app").strip()
     jwt_secret_raw = str(_get("JWT_SECRET") or "")
 
+    raw_dep_mode = str(_get("DEPLOYMENT_MODE") or "").strip().lower()
+    raw_demo_mode = _get("DEMO_MODE")
+    has_demo_mode = raw_demo_mode is not None and str(raw_demo_mode).strip() != ""
+    if raw_dep_mode:
+        if raw_dep_mode not in ("demo", "production"):
+            raise ValueError(f"Invalid DEPLOYMENT_MODE: {raw_dep_mode!r}; expected 'demo' or 'production'.")
+        deployment_mode: Literal["demo", "production"] = raw_dep_mode  # type: ignore[assignment]
+        if has_demo_mode:
+            alias_demo = _parse_bool(raw_demo_mode, name="DEMO_MODE", default=True)
+            if alias_demo != (deployment_mode == "demo"):
+                raise ValueError("DEPLOYMENT_MODE and DEMO_MODE conflict; set DEPLOYMENT_MODE only.")
+    elif has_demo_mode:
+        alias_demo = _parse_bool(raw_demo_mode, name="DEMO_MODE", default=True)
+        deployment_mode = "demo" if alias_demo else "production"
+    else:
+        deployment_mode = "demo"
+
+    is_demo = deployment_mode == "demo"
+    default_max_upload_bytes = 2 * 1024 * 1024 if is_demo else 5 * 1024 * 1024
+    default_max_pdf_pages = 3 if is_demo else 10
+
     settings = Settings(
-        demo_mode=_parse_bool(_get("DEMO_MODE"), name="DEMO_MODE", default=True),
+        deployment_mode=deployment_mode,
+        demo_mode=is_demo,
+        samples_enabled=_parse_bool(_get("SAMPLES_ENABLED"), name="SAMPLES_ENABLED", default=is_demo),
+        demo_login_hint=_parse_bool(_get("DEMO_LOGIN_HINT"), name="DEMO_LOGIN_HINT", default=False),
+        production_ack_llm_data=str(_get("PRODUCTION_ACK_LLM_DATA") or "").strip(),
+        production_ack_pii=str(_get("PRODUCTION_ACK_PII") or "").strip(),
         upload_dir=_resolve_path(_get("UPLOAD_DIR"), PROJECT_ROOT / "api_uploads"),
         db_schema=db_schema_raw,
         repository_backend=repo_backend_raw,  # type: ignore[arg-type]
@@ -340,8 +408,24 @@ def load_settings(
         cors_origins=_parse_cors_origins(_get("CORS_ORIGINS")),
         docs_enabled=_parse_bool(_get("DOCS_ENABLED"), name="DOCS_ENABLED", default=True),
         max_upload_bytes=_parse_int(
-            _get("MAX_UPLOAD_BYTES"), name="MAX_UPLOAD_BYTES", default=2 * 1024 * 1024, min_value=1
+            _get("MAX_UPLOAD_BYTES"), name="MAX_UPLOAD_BYTES", default=default_max_upload_bytes, min_value=1
         ),
+        max_pdf_pages=_parse_int(
+            _get("MAX_PDF_PAGES"), name="MAX_PDF_PAGES", default=default_max_pdf_pages, min_value=1
+        ),
+        min_pdf_text_chars=_parse_int(
+            _get("MIN_PDF_TEXT_CHARS"), name="MIN_PDF_TEXT_CHARS", default=30, min_value=1
+        ),
+        max_documents_per_app=_parse_int(
+            _get("MAX_DOCUMENTS_PER_APP"), name="MAX_DOCUMENTS_PER_APP", default=20, min_value=1
+        ),
+        max_app_storage_bytes=_parse_int(
+            _get("MAX_APP_STORAGE_BYTES"),
+            name="MAX_APP_STORAGE_BYTES",
+            default=50 * 1024 * 1024,
+            min_value=1,
+        ),
+        antivirus_command=str(_get("ANTIVIRUS_COMMAND") or "").strip(),
         max_concurrent_scoring=_parse_int(
             _get("MAX_CONCURRENT_SCORING"), name="MAX_CONCURRENT_SCORING", default=2, min_value=1
         ),
