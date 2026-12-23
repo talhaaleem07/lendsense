@@ -11,6 +11,7 @@ import io
 import math
 from pathlib import Path
 import re
+import secrets
 import threading
 from typing import Any
 import uuid
@@ -26,6 +27,7 @@ from agent.params import DEFAULT_APPLICATION_DATE
 from api import API_VERSION
 from api.audit import hash_client_ip, hash_pii_identifier, verify_audit_chain
 from api.config import Settings, load_settings
+from api.email import build_action_link
 from api.monitoring import (
     PSI_ALERT_THRESHOLD,
     PSI_WARN_THRESHOLD,
@@ -74,12 +76,19 @@ from api.repository import (
     DecisionRecord,
     DocumentRecord,
     DriftObservationRecord,
+    OfficerRecord,
     Repository,
     ScoreRecord,
+    UserTokenRecord,
     _as_utc_dt,
     utc_now_iso,
 )
 from api.schemas import (
+    AcceptInviteRequest,
+    AdminUserCreateRequest,
+    AdminUserListResponse,
+    AdminUserRoleUpdateRequest,
+    AdminUserSummary,
     ApplicationAuditResponse,
     ApplicationAssignRequest,
     ApplicationCreate,
@@ -98,6 +107,9 @@ from api.schemas import (
     DocumentMetadata,
     ErrorResponse,
     FirstReviewSummary,
+    ForgotPasswordRequest,
+    MessageResponse,
+    ResetPasswordRequest,
     FlagSummary,
     HealthResponse,
     HumanAction,
@@ -124,10 +136,14 @@ from api.security import (
     PasswordPolicyConfig,
     PasswordPolicyViolation,
     UnauthorizedError,
+    _hash_password_raw,
     authorize_decision_submission,
     create_access_token,
     dummy_password_verify,
+    generate_user_token,
     hash_password,
+    hash_user_token,
+    validate_password_policy,
     verify_password,
 )
 from api.storage import temp_slip_file
@@ -1301,7 +1317,7 @@ def create_app(
                 retry_after=retry_sec,
             )
 
-        if not officer.active:
+        if not officer.active or officer.status != "active":
             dummy_password_verify(payload.password)
             repo.append_audit_event(
                 actor=officer.id,
@@ -1355,6 +1371,7 @@ def create_app(
             raise UnauthorizedError("Invalid email or password.", reason="invalid_credentials")
 
         repo.record_successful_login(officer.id, now=now_dt)
+        repo.record_officer_login(officer.id, logged_in_at=now_dt.isoformat())
         token, jti, expires_in, _exp_dt = create_access_token(
             subject=officer.id,
             role=officer.role,
@@ -1394,6 +1411,220 @@ def create_app(
             denylist_enabled=svc.settings.password_denylist_enabled,
             special_chars=PASSWORD_SPECIAL_CHARS,
         )
+
+    def _policy_cfg(svc: AppServices) -> PasswordPolicyConfig:
+        return PasswordPolicyConfig(
+            min_length=svc.settings.password_min_length,
+            max_length=svc.settings.password_max_length,
+            require_uppercase=svc.settings.password_require_uppercase,
+            require_special=svc.settings.password_require_special,
+            denylist_enabled=svc.settings.password_denylist_enabled,
+        )
+
+    @app_instance.post("/auth/accept-invite", response_model=MessageResponse, tags=["Auth"])
+    async def auth_accept_invite(
+        request: Request,
+        payload: AcceptInviteRequest,
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> MessageResponse:
+        client_ip = extract_client_ip(
+            request,
+            trust_proxy=svc.settings.trust_proxy,
+            gateway_verified=bool(getattr(request.state, "gateway_verified", False)),
+        )
+        unauth_rl = svc.rate_limiter.check_and_hit(
+            f"unauth:{client_ip}",
+            limit=svc.settings.rate_limit_unauth_per_min,
+            window_seconds=60.0,
+        )
+        if not unauth_rl.allowed:
+            raise RateLimitError("Rate limit exceeded.", retry_after=unauth_rl.retry_after_seconds)
+
+        policy_cfg = _policy_cfg(svc)
+        try:
+            validate_password_policy(payload.new_password, policy=policy_cfg)
+        except PasswordPolicyViolation as exc:
+            raise APIError(exc.message, status_code=422, code=exc.code) from None
+
+        now_dt = svc.now_dt()
+        tok = repo.consume_user_token(
+            token_hash=hash_user_token(payload.token),
+            purpose="invite",
+            now_iso=now_dt.isoformat(),
+        )
+        if tok is None:
+            raise ValidationAPIError("Invite link is invalid or has expired.")
+        officer = repo.get_officer_by_id(tok.officer_id)
+        if officer is None or officer.status == "disabled":
+            raise ValidationAPIError("Invite link is invalid or has expired.")
+
+        pw_hash = hash_password(payload.new_password, policy=policy_cfg)
+        repo.update_officer_password(
+            officer.email,
+            pw_hash,
+            clear_must_change=True,
+            changed_at=now_dt,
+        )
+        repo.update_officer_status(officer.id, status="active", active=True)
+        repo.append_audit_event(
+            actor=officer.id,
+            action="invite_accepted",
+            entity="officer",
+            entity_id=officer.id,
+            request_id=get_current_request_id(),
+            payload={"status": "active"},
+            ts=now_dt,
+        )
+        return MessageResponse(message="Account activated. You can now sign in.")
+
+    @app_instance.post("/auth/forgot-password", response_model=MessageResponse, tags=["Auth"])
+    async def auth_forgot_password(
+        request: Request,
+        payload: ForgotPasswordRequest,
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> MessageResponse:
+        client_ip = extract_client_ip(
+            request,
+            trust_proxy=svc.settings.trust_proxy,
+            gateway_verified=bool(getattr(request.state, "gateway_verified", False)),
+        )
+        ip_hmac = hash_client_ip(client_ip, svc.settings.jwt_secret)
+        email_hmac = hash_pii_identifier(
+            payload.email,
+            audit_pii_key=svc.settings.audit_pii_key,
+            jwt_secret=svc.settings.jwt_secret,
+        )
+        now_dt = svc.now_dt()
+        req_id = get_current_request_id()
+
+        ip_rl = svc.rate_limiter.check_and_hit(
+            f"forgot_ip:{client_ip}",
+            limit=svc.settings.rate_limit_forgot_password_per_min,
+            window_seconds=60.0,
+        )
+        email_rl = svc.rate_limiter.check_and_hit(
+            f"forgot_email:{email_hmac}",
+            limit=svc.settings.rate_limit_forgot_password_per_min,
+            window_seconds=60.0,
+        )
+        if not ip_rl.allowed or not email_rl.allowed:
+            retry_after = max(ip_rl.retry_after_seconds, email_rl.retry_after_seconds)
+            repo.append_audit_event(
+                actor="anonymous",
+                action="rate_limit_hit",
+                entity="rate_limit",
+                entity_id="forgot_password",
+                request_id=req_id,
+                payload={"bucket": "forgot_password", "email_hmac": email_hmac, "ip_hmac": ip_hmac},
+                ts=now_dt,
+            )
+            raise RateLimitError("Too many password reset requests.", retry_after=retry_after)
+
+        officer = repo.get_officer_by_email(payload.email)
+        if officer is not None and officer.active and officer.status == "active":
+            raw_tok, tok_hash = generate_user_token()
+            exp_dt = now_dt + timedelta(minutes=svc.settings.reset_ttl_minutes)
+            repo.create_user_token(
+                UserTokenRecord(
+                    id=f"TOK-{uuid.uuid4().hex[:12].upper()}",
+                    officer_id=officer.id,
+                    purpose="reset",
+                    token_hash=tok_hash,
+                    expires_at=exp_dt.isoformat(),
+                    created_at=now_dt.isoformat(),
+                    created_by="self_reset",
+                )
+            )
+            link = build_action_link(svc.settings.web_base_url, "/reset-password", raw_tok)
+            svc.email_sender.send_password_reset(
+                to_email=officer.email,
+                full_name=officer.full_name,
+                link=link,
+                expires_minutes=svc.settings.reset_ttl_minutes,
+            )
+            repo.append_audit_event(
+                actor=officer.id,
+                action="password_reset_requested",
+                entity="officer",
+                entity_id=officer.id,
+                request_id=req_id,
+                payload={"email_hmac": email_hmac, "ip_hmac": ip_hmac, "sent": True},
+                ts=now_dt,
+            )
+        else:
+            # Constant-work timing padding for unknown/inactive/invited emails
+            dummy_password_verify("timing-pad-forgot-password")
+            repo.append_audit_event(
+                actor="anonymous",
+                action="password_reset_requested",
+                entity="officer",
+                entity_id="unknown",
+                request_id=req_id,
+                payload={"email_hmac": email_hmac, "ip_hmac": ip_hmac, "sent": False},
+                ts=now_dt,
+            )
+
+        return MessageResponse(
+            message="If an active account matches that email, a password reset link has been sent."
+        )
+
+    @app_instance.post("/auth/reset-password", response_model=MessageResponse, tags=["Auth"])
+    async def auth_reset_password(
+        request: Request,
+        payload: ResetPasswordRequest,
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> MessageResponse:
+        client_ip = extract_client_ip(
+            request,
+            trust_proxy=svc.settings.trust_proxy,
+            gateway_verified=bool(getattr(request.state, "gateway_verified", False)),
+        )
+        unauth_rl = svc.rate_limiter.check_and_hit(
+            f"unauth:{client_ip}",
+            limit=svc.settings.rate_limit_unauth_per_min,
+            window_seconds=60.0,
+        )
+        if not unauth_rl.allowed:
+            raise RateLimitError("Rate limit exceeded.", retry_after=unauth_rl.retry_after_seconds)
+
+        policy_cfg = _policy_cfg(svc)
+        try:
+            validate_password_policy(payload.new_password, policy=policy_cfg)
+        except PasswordPolicyViolation as exc:
+            raise APIError(exc.message, status_code=422, code=exc.code) from None
+
+        now_dt = svc.now_dt()
+        tok = repo.consume_user_token(
+            token_hash=hash_user_token(payload.token),
+            purpose="reset",
+            now_iso=now_dt.isoformat(),
+        )
+        if tok is None:
+            raise ValidationAPIError("Reset link is invalid or has expired.")
+        officer = repo.get_officer_by_id(tok.officer_id)
+        if officer is None or not officer.active or officer.status != "active":
+            raise ValidationAPIError("Reset link is invalid or has expired.")
+
+        pw_hash = hash_password(payload.new_password, policy=policy_cfg)
+        repo.update_officer_password(
+            officer.email,
+            pw_hash,
+            clear_must_change=True,
+            changed_at=now_dt,
+        )
+        repo.append_audit_event(
+            actor=officer.id,
+            action="password_reset_completed",
+            entity="officer",
+            entity_id=officer.id,
+            request_id=get_current_request_id(),
+            payload={"sessions_revoked": True},
+            ts=now_dt,
+        )
+        return MessageResponse(message="Password has been reset. Please sign in with your new password.")
 
     @app_instance.get("/auth/me", response_model=OfficerProfile, tags=["Auth"])
     async def auth_me(
@@ -2439,6 +2670,249 @@ def create_app(
             warn_threshold=PSI_WARN_THRESHOLD,
             alert_threshold=PSI_ALERT_THRESHOLD,
         )
+
+    def _officer_to_admin_summary(o: OfficerRecord) -> AdminUserSummary:
+        status_val = o.status if o.status in ("invited", "active", "disabled") else ("active" if o.active else "disabled")
+        return AdminUserSummary(
+            officer_id=o.id,
+            email=o.email,
+            full_name=o.full_name,
+            role=o.role,  # type: ignore[arg-type]
+            status=status_val,  # type: ignore[arg-type]
+            active=o.active,
+            invited_at=o.invited_at,
+            last_login_at=o.last_login_at,
+            created_at=o.created_at,
+        )
+
+    @app_instance.get(
+        "/admin/users",
+        response_model=AdminUserListResponse,
+        tags=["Admin"],
+    )
+    async def admin_list_users(
+        _admin: AuthenticatedOfficer = Depends(require_admin),
+        repo: Repository = Depends(get_repository),
+    ) -> AdminUserListResponse:
+        officers = repo.list_officers()
+        items = [_officer_to_admin_summary(o) for o in officers]
+        return AdminUserListResponse(items=items, total=len(items))
+
+    @app_instance.post(
+        "/admin/users",
+        response_model=AdminUserSummary,
+        status_code=201,
+        tags=["Admin"],
+    )
+    async def admin_create_user(
+        payload: AdminUserCreateRequest,
+        admin: AuthenticatedOfficer = Depends(require_admin),
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> AdminUserSummary:
+        now_dt = svc.now_dt()
+        now_iso = now_dt.isoformat()
+        oid = f"USR-{uuid.uuid4().hex[:8].upper()}"
+        # Unguessable placeholder hash; invited accounts cannot log in until accept-invite activates them.
+        placeholder_hash = _hash_password_raw(secrets.token_urlsafe(32))
+        created = repo.create_officer(
+            OfficerRecord(
+                id=oid,
+                email=payload.email,
+                full_name=payload.full_name,
+                password_hash=placeholder_hash,
+                role=payload.role,
+                active=False,
+                failed_login_count=0,
+                locked_until=None,
+                created_at=now_iso,
+                status="invited",
+                invited_at=now_iso,
+            )
+        )
+        raw_tok, tok_hash = generate_user_token()
+        exp_dt = now_dt + timedelta(hours=svc.settings.invite_ttl_hours)
+        repo.create_user_token(
+            UserTokenRecord(
+                id=f"TOK-{uuid.uuid4().hex[:12].upper()}",
+                officer_id=created.id,
+                purpose="invite",
+                token_hash=tok_hash,
+                expires_at=exp_dt.isoformat(),
+                created_at=now_iso,
+                created_by=admin.officer_id,
+            )
+        )
+        link = build_action_link(svc.settings.web_base_url, "/accept-invite", raw_tok)
+        svc.email_sender.send_invite(
+            to_email=created.email,
+            full_name=created.full_name,
+            link=link,
+            expires_hours=svc.settings.invite_ttl_hours,
+        )
+        repo.append_audit_event(
+            actor=admin.officer_id,
+            action="officer_invited",
+            entity="officer",
+            entity_id=created.id,
+            request_id=get_current_request_id(),
+            payload={
+                "role": created.role,
+                "email_hmac": hash_pii_identifier(
+                    created.email,
+                    audit_pii_key=svc.settings.audit_pii_key,
+                    jwt_secret=svc.settings.jwt_secret,
+                ),
+            },
+            ts=now_dt,
+        )
+        return _officer_to_admin_summary(created)
+
+    @app_instance.post(
+        "/admin/users/{officer_id}/resend-invite",
+        response_model=AdminUserSummary,
+        tags=["Admin"],
+    )
+    async def admin_resend_invite(
+        officer_id: str,
+        admin: AuthenticatedOfficer = Depends(require_admin),
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> AdminUserSummary:
+        target = repo.get_officer_by_id(officer_id)
+        if target is None:
+            raise NotFoundError(f"Officer {officer_id!r} not found.")
+        if target.status != "invited":
+            raise InvalidStateError("Can only resend invite for accounts in 'invited' status.")
+        now_dt = svc.now_dt()
+        raw_tok, tok_hash = generate_user_token()
+        exp_dt = now_dt + timedelta(hours=svc.settings.invite_ttl_hours)
+        repo.create_user_token(
+            UserTokenRecord(
+                id=f"TOK-{uuid.uuid4().hex[:12].upper()}",
+                officer_id=target.id,
+                purpose="invite",
+                token_hash=tok_hash,
+                expires_at=exp_dt.isoformat(),
+                created_at=now_dt.isoformat(),
+                created_by=admin.officer_id,
+            )
+        )
+        link = build_action_link(svc.settings.web_base_url, "/accept-invite", raw_tok)
+        svc.email_sender.send_invite(
+            to_email=target.email,
+            full_name=target.full_name,
+            link=link,
+            expires_hours=svc.settings.invite_ttl_hours,
+        )
+        repo.append_audit_event(
+            actor=admin.officer_id,
+            action="invite_resent",
+            entity="officer",
+            entity_id=target.id,
+            request_id=get_current_request_id(),
+            payload={"role": target.role},
+            ts=now_dt,
+        )
+        return _officer_to_admin_summary(target)
+
+    @app_instance.post(
+        "/admin/users/{officer_id}/deactivate",
+        response_model=AdminUserSummary,
+        tags=["Admin"],
+    )
+    async def admin_deactivate_user(
+        officer_id: str,
+        admin: AuthenticatedOfficer = Depends(require_admin),
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> AdminUserSummary:
+        if officer_id == admin.officer_id:
+            raise ConflictError("Administrators cannot deactivate their own account.")
+        target = repo.get_officer_by_id(officer_id)
+        if target is None:
+            raise NotFoundError(f"Officer {officer_id!r} not found.")
+        if target.role == "admin" and target.active and target.status == "active":
+            active_admins = [
+                o for o in repo.list_officers()
+                if o.role == "admin" and o.active and o.status == "active"
+            ]
+            if len(active_admins) <= 1:
+                raise ConflictError("Cannot deactivate the last active administrator.")
+        updated = repo.update_officer_status(officer_id, status="disabled", active=False)
+        repo.append_audit_event(
+            actor=admin.officer_id,
+            action="officer_deactivated",
+            entity="officer",
+            entity_id=officer_id,
+            request_id=get_current_request_id(),
+            payload={"status": "disabled"},
+            ts=svc.now_dt(),
+        )
+        return _officer_to_admin_summary(updated)
+
+    @app_instance.post(
+        "/admin/users/{officer_id}/reactivate",
+        response_model=AdminUserSummary,
+        tags=["Admin"],
+    )
+    async def admin_reactivate_user(
+        officer_id: str,
+        admin: AuthenticatedOfficer = Depends(require_admin),
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> AdminUserSummary:
+        target = repo.get_officer_by_id(officer_id)
+        if target is None:
+            raise NotFoundError(f"Officer {officer_id!r} not found.")
+        if target.status == "invited":
+            raise InvalidStateError("Invited accounts must accept their invitation link to activate.")
+        updated = repo.update_officer_status(officer_id, status="active", active=True)
+        repo.append_audit_event(
+            actor=admin.officer_id,
+            action="officer_reactivated",
+            entity="officer",
+            entity_id=officer_id,
+            request_id=get_current_request_id(),
+            payload={"status": "active"},
+            ts=svc.now_dt(),
+        )
+        return _officer_to_admin_summary(updated)
+
+    @app_instance.patch(
+        "/admin/users/{officer_id}/role",
+        response_model=AdminUserSummary,
+        tags=["Admin"],
+    )
+    async def admin_update_user_role(
+        officer_id: str,
+        payload: AdminUserRoleUpdateRequest,
+        admin: AuthenticatedOfficer = Depends(require_admin),
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> AdminUserSummary:
+        target = repo.get_officer_by_id(officer_id)
+        if target is None:
+            raise NotFoundError(f"Officer {officer_id!r} not found.")
+        if target.role == "admin" and payload.role != "admin" and target.active and target.status == "active":
+            active_admins = [
+                o for o in repo.list_officers()
+                if o.role == "admin" and o.active and o.status == "active"
+            ]
+            if len(active_admins) <= 1:
+                raise ConflictError("Cannot demote the last active administrator.")
+        old_role = target.role
+        updated = repo.update_officer_role(officer_id, role=payload.role)
+        repo.append_audit_event(
+            actor=admin.officer_id,
+            action="officer_role_updated",
+            entity="officer",
+            entity_id=officer_id,
+            request_id=get_current_request_id(),
+            payload={"old_role": old_role, "new_role": payload.role},
+            ts=svc.now_dt(),
+        )
+        return _officer_to_admin_summary(updated)
 
     # ------------------------------------------------------------------
     # Policy rules (read-only, cached from startup, zero DB access for rules)

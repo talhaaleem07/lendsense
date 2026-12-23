@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle, Eye, EyeOff, Lock } from "lucide-react";
 import { sanitizeNextPath } from "@/lib/bff-security";
 import { bffRequest, BffClientError, isServerUnavailableError } from "@/lib/client-api";
-import { BffSessionResponseSchema } from "@/lib/schemas";
+import { BffSessionResponseSchema, MessageResponseSchema } from "@/lib/schemas";
 import { RateLimitCountdown, useRateLimitCountdown } from "@/components/RateLimitCountdown";
 import { ServerWakingProvider, useServerStatus } from "@/components/ServerWaking";
 import { Button } from "@/components/ui/Button";
@@ -34,6 +34,11 @@ function LoginFormInner() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [showForgot, setShowForgot] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotSending, setForgotSending] = useState(false);
+  const [forgotNotice, setForgotNotice] = useState<string | null>(null);
+  const [forgotError, setForgotError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [lockoutSeconds, setLockoutSeconds] = useState(0);
@@ -215,7 +220,91 @@ function LoginFormInner() {
           >
             Sign in
           </Button>
+
+          <div className="pt-1 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                setShowForgot((v) => !v);
+                setForgotNotice(null);
+                setForgotError(null);
+                if (!forgotEmail && email) setForgotEmail(email);
+              }}
+              className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+            >
+              Forgot password?
+            </button>
+          </div>
         </form>
+
+        {showForgot && (
+          <div className="mt-4 border-t border-slate-200 pt-4 space-y-3">
+            <p className="text-xs font-medium text-slate-800">
+              Request a password reset link
+            </p>
+            {forgotNotice && (
+              <p
+                role="status"
+                className="rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-950"
+              >
+                {forgotNotice}
+              </p>
+            )}
+            {forgotError && (
+              <p
+                role="alert"
+                className="rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900"
+              >
+                {forgotError}
+              </p>
+            )}
+            <div className="flex flex-col gap-2">
+              <Input
+                label="Account email"
+                name="forgot_email"
+                type="email"
+                autoComplete="email"
+                value={forgotEmail}
+                onChange={(e) => setForgotEmail(e.target.value)}
+                disabled={forgotSending}
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                loading={forgotSending}
+                loadingLabel="Sending..."
+                onClick={() => {
+                  const trimmed = forgotEmail.trim();
+                  if (!trimmed || !trimmed.includes("@")) {
+                    setForgotError("Enter a valid email address.");
+                    return;
+                  }
+                  setForgotError(null);
+                  setForgotNotice(null);
+                  setForgotSending(true);
+                  void bffRequest("/api/bff/auth/forgot-password", {
+                    method: "POST",
+                    body: { email: trimmed },
+                    schema: MessageResponseSchema,
+                    contextCode: "forgot_password",
+                    onUnauthorized: () => {},
+                  })
+                    .then((r) => setForgotNotice(r.data.message))
+                    .catch((err) => {
+                      setForgotError(
+                        err instanceof BffClientError
+                          ? err.message
+                          : "Unable to submit password reset request.",
+                      );
+                    })
+                    .finally(() => setForgotSending(false));
+                }}
+              >
+                Send reset link
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
 
       <LoginFooter />

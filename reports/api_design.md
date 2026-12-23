@@ -227,3 +227,11 @@ Both are derived from the graph output already persisted; the risk probability f
 
 - `GET /config` (public, no secrets): Returns `deployment_mode`, `demo_mode`, `samples_enabled`, `max_upload_bytes`, `max_pdf_pages`, `min_pdf_text_chars`, `password_policy`, `product_name`, `product_version`. Proxied via `GET /api/bff/config`.
 - `POST /applications/{id}/documents`: Enforces mode-aware limits (`2 MB`/`3 pages` in `demo`, `5 MB`/`10 pages` in `production`), rejects `document_encrypted`, `document_active_content`, `document_too_many_pages`, `document_no_text`, `document_quota_exceeded`, `document_scan_rejected`, and `demo_document_rejected` (in `demo` mode only), and deduplicates identical SHA-256 uploads within an application.
+
+---
+
+## P3 Staff Onboarding & Password Recovery
+
+- `GET /admin/users`, `POST /admin/users` (`admin` only): Lists staff accounts (`officer_id`, `email`, `full_name`, `role`, `status`, `active`, `invited_at`, `last_login_at`, `created_at`) and invites new staff (`status="invited"` + 72-hour single-use token emailed via `EmailSender`; response never includes the token).
+- `POST /admin/users/{id}/resend-invite`, `POST /admin/users/{id}/deactivate`, `POST /admin/users/{id}/reactivate`, `PATCH /admin/users/{id}/role` (`admin` only): Audited lifecycle controls; blocks self-deactivation and deactivation/demotion of the last active `admin`.
+- `POST /auth/accept-invite`, `POST /auth/forgot-password`, `POST /auth/reset-password` (public via `X-Gateway-Key` + `X-Client-IP` + BFF CSRF): Single-use 32-byte urlsafe tokens hashed with SHA-256 (`72 h` invite, `60 min` reset). `/auth/forgot-password` is enumeration-safe (always `200` with identical message and constant-work timing padding) and rate-limited per IP and per normalized email. `/auth/reset-password` revokes prior active JWT sessions via `password_changed_at`.

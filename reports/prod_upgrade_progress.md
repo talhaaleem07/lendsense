@@ -19,8 +19,14 @@ Last updated: 2026-12-23
   - Pre-LLM `redact_sensitive` (`src/extract.py`) + disabled production LLM disk cache + log/audit/drift hygiene
   - Coverage gate `MIN_INPUT_COVERAGE` (`insufficient_inputs`, `manual_review`, `insufficient_model_inputs`, web coverage chip + gated panel)
   - `api/migrations/005_privacy_controls.sql` (additive; tested on SQLite/InMemory; Postgres temp-schema test gated by `RUN_DB_TESTS=1`)
-- **P3 — Invites, Password Reset & Admin User Management**: **MISSING**
+- **P3 — Invites, Password Reset & Admin User Management**: **DONE** (`test_p3_onboarding_recovery.py`: 5 passed with `RUN_DB_TESTS=1` on Neon temp schema; `p3-onboarding.test.tsx`: 3 passed with `axe-core`; full offline suite verified)
+  - Pluggable `EmailSender` (`api/email.py`: `ConsoleEmailSender` masking tokens in production + `SmtpEmailSender` stdlib STARTTLS); links built strictly from `WEB_BASE_URL`
+  - `api/migrations/006_staff_onboarding.sql` (additive: `officers.status`, `invited_at`, `last_login_at`, `user_tokens`)
+  - 32-byte urlsafe SHA-256 single-use tokens (`72h` invite, `60m` reset), constant-time hash compare, session revocation on reset
+  - Admin endpoints (`/admin/users`, `resend-invite`, `deactivate`, `reactivate`, `role`) with last-admin & self-deactivation guards
+  - Public token endpoints (`/auth/accept-invite`, `/auth/forgot-password` enumeration-safe + IP/email rate limits, `/auth/reset-password`)
+  - Web UI: `/admin/users`, `/accept-invite`, `/reset-password`, `LoginView` `"Forgot password?"`, BFF allow-list & `proxy.ts`
 - **P4–P6 — Web UI Overhaul, Admin Users & Screenshots**: **MISSING**
 
 ## Exact Next Step
-Run P3 (invites, password reset, and admin user management).
+Run P4–P6 (Web UI overhaul and README screenshots).

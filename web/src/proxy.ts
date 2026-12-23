@@ -118,6 +118,13 @@ export async function handleProxyRequest(
     return applySecurityHeaders(res, { nonce, pathname, hasSession, isProd });
   }
 
+  if (pathname === "/accept-invite" || pathname === "/reset-password") {
+    const reqHeaders = new Headers(request.headers);
+    reqHeaders.set("x-nonce", nonce);
+    const res = NextResponse.next({ request: { headers: reqHeaders } });
+    return applySecurityHeaders(res, { nonce, pathname, hasSession, isProd });
+  }
+
   if (pathname === "/login") {
     if (hasSession) {
       const check = await verifyOfficer(sessionToken);

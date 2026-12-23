@@ -171,6 +171,16 @@ class Settings:
     visibility_scope: Literal["all", "own_and_assigned"] = "all"
     min_input_coverage: float = 0.0
     redact_pii_before_llm: bool = True
+    email_sender: Literal["console", "smtp"] = "console"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "no-reply@lendsense.example.test"
+    web_base_url: str = "http://localhost:3000"
+    invite_ttl_hours: int = 72
+    reset_ttl_minutes: int = 60
+    rate_limit_forgot_password_per_min: int = 5
 
     def __repr__(self) -> str:
         return (
@@ -202,6 +212,17 @@ def validate_startup_config(settings: Settings) -> Settings:
     art_src = str(settings.artifacts_source).strip().lower()
     if art_src not in ("", "github_release"):
         raise ValueError(f"Unsupported ARTIFACTS_SOURCE: {settings.artifacts_source!r}")
+    if settings.email_sender not in ("console", "smtp"):
+        raise ValueError(f"Unsupported EMAIL_SENDER: {settings.email_sender!r}. Must be 'console' or 'smtp'.")
+    if settings.email_sender == "smtp":
+        if not settings.smtp_host.strip():
+            raise ValueError("SMTP_HOST must be set when EMAIL_SENDER=smtp.")
+        if not settings.smtp_from.strip():
+            raise ValueError("SMTP_FROM must be set when EMAIL_SENDER=smtp.")
+    if not (settings.web_base_url.startswith("http://") or settings.web_base_url.startswith("https://")):
+        raise ValueError("WEB_BASE_URL must start with http:// or https://.")
+    if settings.invite_ttl_hours < 1 or settings.reset_ttl_minutes < 1:
+        raise ValueError("INVITE_TTL_HOURS and RESET_TTL_MINUTES must be >= 1.")
     if settings.artifacts_max_bytes < 1:
         raise ValueError("ARTIFACTS_MAX_BYTES must be >= 1.")
     if settings.daily_score_limit < 0:
@@ -537,6 +558,21 @@ def load_settings(
         ),
         redact_pii_before_llm=_parse_bool(
             _get("REDACT_PII_BEFORE_LLM"), name="REDACT_PII_BEFORE_LLM", default=True
+        ),
+        email_sender=str(_get("EMAIL_SENDER") or "console").strip().lower(),  # type: ignore[arg-type]
+        smtp_host=str(_get("SMTP_HOST") or "").strip(),
+        smtp_port=_parse_int(_get("SMTP_PORT"), name="SMTP_PORT", default=587, min_value=1),
+        smtp_username=str(_get("SMTP_USERNAME") or "").strip(),
+        smtp_password=str(_get("SMTP_PASSWORD") or ""),
+        smtp_from=str(_get("SMTP_FROM") or "no-reply@lendsense.example.test").strip(),
+        web_base_url=str(_get("WEB_BASE_URL") or "http://localhost:3000").strip().rstrip("/"),
+        invite_ttl_hours=_parse_int(_get("INVITE_TTL_HOURS"), name="INVITE_TTL_HOURS", default=72, min_value=1),
+        reset_ttl_minutes=_parse_int(_get("RESET_TTL_MINUTES"), name="RESET_TTL_MINUTES", default=60, min_value=1),
+        rate_limit_forgot_password_per_min=_parse_int(
+            _get("RATE_LIMIT_FORGOT_PASSWORD_PER_MIN"),
+            name="RATE_LIMIT_FORGOT_PASSWORD_PER_MIN",
+            default=5,
+            min_value=1,
         ),
     )
     return validate_startup_config(settings)

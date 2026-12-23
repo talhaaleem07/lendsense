@@ -222,3 +222,7 @@ Free-tier PaaS hosts wipe container filesystems on restarts, deploys, and horizo
 - Adds `enc_key_id`, `enc_nonce`, `enc_tag`, and `content_purged_at` to `{SCHEMA}.documents`, and relaxes `octet_length(content) >= 0` so expired document bytes can be purged (`''`) while retaining metadata and SHA-256 hashes.
 - Adds `assigned_to` (`TEXT REFERENCES {SCHEMA}.officers(officer_id)`) and `idx_{SCHEMA}_applications_assigned` to `{SCHEMA}.applications` for `VISIBILITY_SCOPE=own_and_assigned`.
 - Adds `input_coverage` (`DOUBLE PRECISION`) and `score_status` (`TEXT NOT NULL DEFAULT 'scored'`) to `{SCHEMA}.score_results`.
+
+### Migration `006_staff_onboarding.sql` (P3)
+- Adds `status` (`'invited' | 'active' | 'disabled'`, default `'active'`), `invited_at` (`TIMESTAMPTZ`), and `last_login_at` (`TIMESTAMPTZ`) to `{SCHEMA}.officers`.
+- Creates `{SCHEMA}.user_tokens` (`id`, `officer_id` FK, `purpose` `'invite'|'reset'`, `token_hash` SHA-256, `expires_at`, `used_at`, `created_at`, `created_by`) with indexes on `(token_hash)` and `(officer_id, purpose, created_at DESC)`.

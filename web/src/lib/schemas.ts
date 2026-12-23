@@ -642,6 +642,30 @@ export const AdminDriftResponseSchema = z.object({
 });
 export type AdminDriftResponse = z.infer<typeof AdminDriftResponseSchema>;
 
+export const AdminUserSummarySchema = z.object({
+  officer_id: z.string(),
+  email: z.string(),
+  full_name: z.string(),
+  role: z.enum(["officer", "senior_officer", "admin"]),
+  status: z.enum(["invited", "active", "disabled"]),
+  active: z.boolean(),
+  invited_at: z.string().nullable().optional(),
+  last_login_at: z.string().nullable().optional(),
+  created_at: z.string(),
+});
+export type AdminUserSummary = z.infer<typeof AdminUserSummarySchema>;
+
+export const AdminUserListResponseSchema = z.object({
+  items: z.array(AdminUserSummarySchema),
+  total: z.number().int(),
+});
+export type AdminUserListResponse = z.infer<typeof AdminUserListResponseSchema>;
+
+export const MessageResponseSchema = z.object({
+  message: z.string(),
+});
+export type MessageResponse = z.infer<typeof MessageResponseSchema>;
+
 export type ParseResult<T> =
   | { ok: true; data: T }
   | { ok: false; errorCode: string };

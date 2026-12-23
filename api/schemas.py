@@ -618,6 +618,87 @@ class PurgeExpiredResponse(StrictSchema):
     cutoff_at: str
 
 
+class AdminUserCreateRequest(StrictSchema):
+    """Admin request to invite a new staff account (no password or token returned)."""
+
+    email: str
+    full_name: str
+    role: OfficerRole
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _validate_email(cls, v: Any) -> str:
+        return normalize_and_validate_email(v)
+
+    @field_validator("full_name", mode="before")
+    @classmethod
+    def _validate_full_name(cls, v: Any) -> str:
+        if not isinstance(v, str):
+            raise ValueError("full_name must be a string.")
+        cleaned = " ".join(v.strip().split())
+        if len(cleaned) < 1 or len(cleaned) > 120:
+            raise ValueError("full_name must be between 1 and 120 characters.")
+        return cleaned
+
+
+class AdminUserRoleUpdateRequest(StrictSchema):
+    """Admin request to change an officer's role."""
+
+    role: OfficerRole
+
+
+class AdminUserSummary(StrictSchema):
+    """Sanitized staff user summary (never exposes password hashes or tokens)."""
+
+    officer_id: str
+    email: str
+    full_name: str
+    role: OfficerRole
+    status: Literal["invited", "active", "disabled"]
+    active: bool
+    invited_at: str | None = None
+    last_login_at: str | None = None
+    created_at: str
+
+
+class AdminUserListResponse(StrictSchema):
+    """List of staff accounts returned by GET /admin/users."""
+
+    items: list[AdminUserSummary]
+    total: int
+
+
+class AcceptInviteRequest(StrictSchema):
+    """Set initial password using a single-use invite token."""
+
+    token: str = Field(min_length=16, max_length=256)
+    new_password: str
+
+
+class ForgotPasswordRequest(StrictSchema):
+    """Public password-reset request (enumeration-safe; always returns 200)."""
+
+    email: str
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _validate_email(cls, v: Any) -> str:
+        return normalize_and_validate_email(v)
+
+
+class ResetPasswordRequest(StrictSchema):
+    """Complete password reset using a single-use reset token."""
+
+    token: str = Field(min_length=16, max_length=256)
+    new_password: str
+
+
+class MessageResponse(StrictSchema):
+    """Generic status message response (no secrets or tokens)."""
+
+    message: str
+
+
 class ErrorDetail(StrictSchema):
     """Canonical structured error payload."""
 

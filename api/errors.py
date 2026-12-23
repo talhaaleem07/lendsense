@@ -55,6 +55,8 @@ def scrub_sensitive_text(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
         os.getenv("DOCUMENT_ENCRYPTION_KEY", ""),
         os.getenv("DOCUMENT_ENCRYPTION_KEYRING", ""),
         os.getenv("AUDIT_PII_KEY", ""),
+        os.getenv("SMTP_PASSWORD", ""),
+        os.getenv("SMTP_USERNAME", ""),
         *[s for s in extra_secrets if s],
     ]
     cleaned = redact_db_secrets(
@@ -63,6 +65,7 @@ def scrub_sensitive_text(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
         extra_secrets=[s for s in env_secrets if s],
     )
     cleaned = redact_secrets(cleaned, [s for s in env_secrets if s])
+    cleaned = re.sub(r"([?&]token=)[A-Za-z0-9_-]{16,}", r"\1[REDACTED_TOKEN]", cleaned)
     cleaned = _BEARER_HEADER_RE.sub("Bearer [REDACTED_TOKEN]", cleaned)
     cleaned = _JWT_TOKEN_RE.sub("[REDACTED_JWT]", cleaned)
     return cleaned

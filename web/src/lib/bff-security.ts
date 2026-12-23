@@ -168,6 +168,23 @@ export function matchBffRoute(
     return null;
   }
 
+  if (
+    m === "POST" &&
+    segments.length === 2 &&
+    segments[0] === "auth" &&
+    (segments[1] === "accept-invite" ||
+      segments[1] === "forgot-password" ||
+      segments[1] === "reset-password")
+  ) {
+    return {
+      upstreamPath: `/auth/${segments[1]}`,
+      requiresAuth: false,
+      isMultipartUpload: false,
+      allowedQueryKeys: [],
+      timeoutMs: 15_000,
+    };
+  }
+
   if (m === "GET" && segments.length === 1 && segments[0] === "health") {
     return {
       upstreamPath: "/health",
@@ -302,6 +319,52 @@ export function matchBffRoute(
       };
     }
     return null;
+  }
+
+  if (
+    segments.length === 2 &&
+    segments[0] === "admin" &&
+    segments[1] === "users" &&
+    (m === "GET" || m === "POST")
+  ) {
+    return {
+      upstreamPath: "/admin/users",
+      requiresAuth: true,
+      isMultipartUpload: false,
+      allowedQueryKeys: [],
+      timeoutMs: 25_000,
+    };
+  }
+
+  if (
+    segments.length === 4 &&
+    segments[0] === "admin" &&
+    segments[1] === "users" &&
+    /^[A-Za-z0-9_-]{2,64}$/.test(segments[2]!)
+  ) {
+    const uid = encodeURIComponent(segments[2]!);
+    const action = segments[3]!;
+    if (
+      m === "POST" &&
+      (action === "resend-invite" || action === "deactivate" || action === "reactivate")
+    ) {
+      return {
+        upstreamPath: `/admin/users/${uid}/${action}`,
+        requiresAuth: true,
+        isMultipartUpload: false,
+        allowedQueryKeys: [],
+        timeoutMs: 25_000,
+      };
+    }
+    if (m === "PATCH" && action === "role") {
+      return {
+        upstreamPath: `/admin/users/${uid}/role`,
+        requiresAuth: true,
+        isMultipartUpload: false,
+        allowedQueryKeys: [],
+        timeoutMs: 25_000,
+      };
+    }
   }
 
   if (

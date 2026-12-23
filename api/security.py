@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import os
 import re
+import secrets
 import threading
 import time
 from typing import Any, Callable, Iterable
@@ -460,3 +461,19 @@ def authorize_decision_submission(
             raise ForbiddenError(
                 "Granting an exception to tenure (R-3.1) or DBR (R-3.5) requires senior_officer role (R-10.1)."
             )
+
+
+def hash_user_token(raw_token: str) -> str:
+    """Compute SHA-256 hex digest of an invite/reset token (never store raw tokens)."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def generate_user_token() -> tuple[str, str]:
+    """Generate a 32-byte urlsafe single-use token and its SHA-256 hex digest."""
+    raw = secrets.token_urlsafe(32)
+    return raw, hash_user_token(raw)
+
+
+def constant_time_token_hash_match(a: str, b: str) -> bool:
+    """Compare two token SHA-256 hex digests in constant time."""
+    return hmac.compare_digest(a.encode("ascii"), b.encode("ascii"))

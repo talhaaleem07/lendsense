@@ -188,3 +188,21 @@ $env:CHECK_PASSWORD="<test-officer-password>"
    ```powershell
    python -m api.manage migrate
    ```
+
+---
+
+## P3 Staff Onboarding, First Admin & SMTP Setup
+
+1. **Apply migration 006** on the target schema before deploying:
+   ```powershell
+   python -m api.manage migrate
+   ```
+2. **Bootstrap the first administrator via CLI only** (there is no public self-registration):
+   ```powershell
+   python -m api.manage create-officer --email admin@example.test --full-name "Primary Admin" --role admin
+   ```
+3. **Configure `WEB_BASE_URL` and `EmailSender`:**
+   - Set `WEB_BASE_URL=https://<your-vercel-domain>` so invite (`/accept-invite`) and reset (`/reset-password`) links are never derived from request `Host` headers.
+   - For development/testing, keep `EMAIL_SENDER=console`. For production email delivery via a free SMTP relay (e.g., Brevo / Resend / Mailgun / Postmark SMTP):
+     - Set `EMAIL_SENDER=smtp`, `SMTP_HOST`, `SMTP_PORT=587`, `SMTP_USERNAME`, `SMTP_PASSWORD` (secret, never logged/committed), `SMTP_FROM`.
+     - **Recommended DNS records** on your sending domain: publish an **SPF** `TXT` record authorizing the relay and enable **DKIM** signing + **DMARC** (`p=quarantine` or `p=reject`) in your relay dashboard to prevent invite/reset emails from landing in spam.

@@ -89,6 +89,20 @@ class OfficerRecord:
     must_change_password: bool = False
     password_changed_at: str | None = None
     username: str | None = None
+    status: str = "active"
+    invited_at: str | None = None
+
+
+@dataclass
+class UserTokenRecord:
+    id: str
+    officer_id: str
+    purpose: str
+    token_hash: str
+    expires_at: str
+    created_at: str
+    used_at: str | None = None
+    created_by: str | None = None
 
 
 @dataclass
@@ -243,6 +257,33 @@ class Repository(Protocol):
         ...
 
     def deactivate_officer(self, email: str) -> OfficerRecord:
+        ...
+
+    def update_officer_status(
+        self,
+        officer_id: str,
+        *,
+        status: str,
+        active: bool,
+    ) -> OfficerRecord:
+        ...
+
+    def update_officer_role(self, officer_id: str, *, role: str) -> OfficerRecord:
+        ...
+
+    def record_officer_login(self, officer_id: str, *, logged_in_at: str) -> None:
+        ...
+
+    def create_user_token(self, token: UserTokenRecord) -> UserTokenRecord:
+        ...
+
+    def consume_user_token(
+        self,
+        *,
+        token_hash: str,
+        purpose: str,
+        now_iso: str,
+    ) -> UserTokenRecord | None:
         ...
 
     def update_officer_password(
@@ -435,6 +476,7 @@ class InMemoryRepository:
         self._audit: list[AuditEntry] = []
         self._daily_usage: dict[str, tuple[int, bool]] = {}
         self._drift_obs: list[DriftObservationRecord] = []
+        self._user_tokens: dict[str, UserTokenRecord] = {}
 
     # --- Officers & auth ---
     def create_officer(self, officer: OfficerRecord) -> OfficerRecord:
@@ -491,8 +533,73 @@ class InMemoryRepository:
             for _oid, o in self._officers.items():
                 if o.email and o.email.strip().lower() == norm:
                     o.active = False
+                    o.status = "disabled"
                     return replace(o)
             raise NotFoundError(f"Officer {norm!r} not found.")
+
+    def update_officer_status(
+        self,
+        officer_id: str,
+        *,
+        status: str,
+        active: bool,
+    ) -> OfficerRecord:
+        with self._lock:
+            o = self._officers.get(officer_id)
+            if o is None:
+                raise NotFoundError(f"Officer ID {officer_id!r} not found.")
+            o.status = status
+            o.active = active
+            return replace(o)
+
+    def update_officer_role(self, officer_id: str, *, role: str) -> OfficerRecord:
+        with self._lock:
+            o = self._officers.get(officer_id)
+            if o is None:
+                raise NotFoundError(f"Officer ID {officer_id!r} not found.")
+            o.role = role
+            return replace(o)
+
+    def record_officer_login(self, officer_id: str, *, logged_in_at: str) -> None:
+        with self._lock:
+            o = self._officers.get(officer_id)
+            if o is not None:
+                o.last_login_at = logged_in_at
+
+    def create_user_token(self, token: UserTokenRecord) -> UserTokenRecord:
+        with self._lock:
+            for tok in self._user_tokens.values():
+                if (
+                    tok.officer_id == token.officer_id
+                    and tok.purpose == token.purpose
+                    and tok.used_at is None
+                ):
+                    tok.used_at = token.created_at
+            saved = replace(token)
+            self._user_tokens[saved.id] = saved
+            return replace(saved)
+
+    def consume_user_token(
+        self,
+        *,
+        token_hash: str,
+        purpose: str,
+        now_iso: str,
+    ) -> UserTokenRecord | None:
+        import hmac
+
+        now_dt = _as_utc_dt(now_iso) or utc_now_dt()
+        with self._lock:
+            for tok in self._user_tokens.values():
+                if hmac.compare_digest(tok.token_hash, token_hash):
+                    if tok.purpose != purpose or tok.used_at is not None:
+                        return None
+                    exp_dt = _as_utc_dt(tok.expires_at)
+                    if exp_dt is None or exp_dt <= now_dt:
+                        return None
+                    tok.used_at = now_dt.isoformat()
+                    return replace(tok)
+            return None
 
     def update_officer_password(
         self,
@@ -1066,8 +1173,25 @@ class SqliteRepository:
                     failed_login_count INTEGER NOT NULL DEFAULT 0,
                     locked_until TEXT,
                     created_at TEXT NOT NULL,
-                    last_login_at TEXT
+                    last_login_at TEXT,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    invited_at TEXT
                 );
+
+                CREATE TABLE IF NOT EXISTS user_tokens (
+                    id TEXT PRIMARY KEY,
+                    officer_id TEXT NOT NULL,
+                    purpose TEXT NOT NULL,
+                    token_hash TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    used_at TEXT,
+                    created_at TEXT NOT NULL,
+                    created_by TEXT,
+                    FOREIGN KEY (officer_id) REFERENCES officers (id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_user_tokens_hash
+                    ON user_tokens (token_hash);
 
                 CREATE TABLE IF NOT EXISTS revoked_tokens (
                     jti TEXT PRIMARY KEY,
@@ -1218,6 +1342,8 @@ class SqliteRepository:
             locked_until=row["locked_until"],
             created_at=row["created_at"],
             last_login_at=row["last_login_at"],
+            status=row["status"] if "status" in row.keys() and row["status"] else ("active" if row["active"] else "disabled"),
+            invited_at=row["invited_at"] if "invited_at" in row.keys() else None,
         )
 
     @staticmethod
@@ -1313,8 +1439,9 @@ class SqliteRepository:
                     INSERT INTO officers (
                         id, email, username, full_name, password_hash, role, active,
                         must_change_password, password_changed_at,
-                        failed_login_count, locked_until, created_at, last_login_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        failed_login_count, locked_until, created_at, last_login_at,
+                        status, invited_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         officer.id,
@@ -1330,6 +1457,8 @@ class SqliteRepository:
                         officer.locked_until,
                         officer.created_at,
                         officer.last_login_at,
+                        officer.status,
+                        officer.invited_at,
                     ),
                 )
                 self._conn.commit()
@@ -1386,7 +1515,7 @@ class SqliteRepository:
         norm = normalize_and_validate_email(email)
         with self._lock:
             cur = self._conn.execute(
-                "UPDATE officers SET active = 0 WHERE lower(email) = ?",
+                "UPDATE officers SET active = 0, status = 'disabled' WHERE lower(email) = ?",
                 (norm,),
             )
             self._conn.commit()
@@ -1397,6 +1526,115 @@ class SqliteRepository:
                 (norm,),
             ).fetchone()
             return self._row_to_officer(row)
+
+    def update_officer_status(
+        self,
+        officer_id: str,
+        *,
+        status: str,
+        active: bool,
+    ) -> OfficerRecord:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE officers SET status = ?, active = ? WHERE id = ?",
+                (status, 1 if active else 0, officer_id),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise NotFoundError(f"Officer ID {officer_id!r} not found.")
+            row = self._conn.execute("SELECT * FROM officers WHERE id = ?", (officer_id,)).fetchone()
+            return self._row_to_officer(row)
+
+    def update_officer_role(self, officer_id: str, *, role: str) -> OfficerRecord:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE officers SET role = ? WHERE id = ?",
+                (role, officer_id),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise NotFoundError(f"Officer ID {officer_id!r} not found.")
+            row = self._conn.execute("SELECT * FROM officers WHERE id = ?", (officer_id,)).fetchone()
+            return self._row_to_officer(row)
+
+    def record_officer_login(self, officer_id: str, *, logged_in_at: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE officers SET last_login_at = ? WHERE id = ?",
+                (logged_in_at, officer_id),
+            )
+            self._conn.commit()
+
+    def create_user_token(self, token: UserTokenRecord) -> UserTokenRecord:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE user_tokens
+                SET used_at = ?
+                WHERE officer_id = ? AND purpose = ? AND used_at IS NULL
+                """,
+                (token.created_at, token.officer_id, token.purpose),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO user_tokens (
+                    id, officer_id, purpose, token_hash, expires_at, used_at, created_at, created_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    token.id,
+                    token.officer_id,
+                    token.purpose,
+                    token.token_hash,
+                    token.expires_at,
+                    token.used_at,
+                    token.created_at,
+                    token.created_by,
+                ),
+            )
+            self._conn.commit()
+            return replace(token)
+
+    def consume_user_token(
+        self,
+        *,
+        token_hash: str,
+        purpose: str,
+        now_iso: str,
+    ) -> UserTokenRecord | None:
+        import hmac
+
+        now_dt = _as_utc_dt(now_iso) or utc_now_dt()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM user_tokens WHERE token_hash = ? LIMIT 1",
+                (token_hash,),
+            ).fetchone()
+            if row is None:
+                return None
+            if not hmac.compare_digest(str(row["token_hash"]), token_hash):
+                return None
+            if str(row["purpose"]) != purpose or row["used_at"] is not None:
+                return None
+            exp_dt = _as_utc_dt(row["expires_at"])
+            if exp_dt is None or exp_dt <= now_dt:
+                return None
+            used_iso = now_dt.isoformat()
+            self._conn.execute(
+                "UPDATE user_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL",
+                (used_iso, row["id"]),
+            )
+            self._conn.commit()
+            return UserTokenRecord(
+                id=str(row["id"]),
+                officer_id=str(row["officer_id"]),
+                purpose=row["purpose"],  # type: ignore[arg-type]
+                token_hash=str(row["token_hash"]),
+                expires_at=str(row["expires_at"]),
+                used_at=used_iso,
+                created_at=str(row["created_at"]),
+                created_by=row["created_by"],
+            )
 
     def update_officer_password(
         self,
@@ -2396,6 +2634,8 @@ class PostgresRepository:
             locked_until=_as_utc_dt(row["locked_until"]).isoformat() if row["locked_until"] else None,
             created_at=_as_utc_dt(row["created_at"]).isoformat() if row["created_at"] else utc_now_iso(),
             last_login_at=_as_utc_dt(row["last_login_at"]).isoformat() if row["last_login_at"] else None,
+            status=str(row.get("status") or ("active" if row.get("active", True) else "disabled")),
+            invited_at=_as_utc_dt(row["invited_at"]).isoformat() if row.get("invited_at") else None,
         )
 
     @staticmethod
@@ -2511,8 +2751,9 @@ class PostgresRepository:
                         INSERT INTO {s}.officers (
                             id, email, username, full_name, password_hash, role, active,
                             must_change_password, password_changed_at,
-                            failed_login_count, locked_until, created_at, last_login_at
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            failed_login_count, locked_until, created_at, last_login_at,
+                            status, invited_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                         RETURNING *
                         """,
                         (
@@ -2529,6 +2770,8 @@ class PostgresRepository:
                             _as_utc_dt(officer.locked_until),
                             _as_utc_dt(officer.created_at) or utc_now_dt(),
                             _as_utc_dt(officer.last_login_at),
+                            officer.status,
+                            _as_utc_dt(officer.invited_at),
                         ),
                     ).fetchone()
                 assert row is not None
@@ -2610,7 +2853,7 @@ class PostgresRepository:
                 row = conn.execute(
                     f"""
                     UPDATE {s}.officers
-                    SET active = FALSE
+                    SET active = FALSE, status = 'disabled'
                     WHERE lower(email) = %s
                     RETURNING *
                     """,
@@ -2619,6 +2862,150 @@ class PostgresRepository:
             if row is None:
                 raise NotFoundError(f"Officer {norm!r} not found.")
             return self._row_to_officer(row)
+
+        return self._run_with_conn_retry(_op)
+
+    def update_officer_status(
+        self,
+        officer_id: str,
+        *,
+        status: str,
+        active: bool,
+    ) -> OfficerRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> OfficerRecord:
+            with conn.transaction():
+                row = conn.execute(
+                    f"""
+                    UPDATE {s}.officers
+                    SET status = %s, active = %s
+                    WHERE id = %s
+                    RETURNING *
+                    """,
+                    (status, active, officer_id),
+                ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Officer ID {officer_id!r} not found.")
+            return self._row_to_officer(row)
+
+        return self._run_with_conn_retry(_op)
+
+    def update_officer_role(self, officer_id: str, *, role: str) -> OfficerRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> OfficerRecord:
+            with conn.transaction():
+                row = conn.execute(
+                    f"""
+                    UPDATE {s}.officers
+                    SET role = %s
+                    WHERE id = %s
+                    RETURNING *
+                    """,
+                    (role, officer_id),
+                ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Officer ID {officer_id!r} not found.")
+            return self._row_to_officer(row)
+
+        return self._run_with_conn_retry(_op)
+
+    def record_officer_login(self, officer_id: str, *, logged_in_at: str) -> None:
+        s = self.schema
+        dt = _as_utc_dt(logged_in_at) or utc_now_dt()
+
+        def _op(conn: psycopg.Connection[Any]) -> None:
+            with conn.transaction():
+                conn.execute(
+                    f"UPDATE {s}.officers SET last_login_at = %s WHERE id = %s",
+                    (dt, officer_id),
+                )
+
+        self._run_with_conn_retry(_op)
+
+    def create_user_token(self, token: UserTokenRecord) -> UserTokenRecord:
+        s = self.schema
+        created_dt = _as_utc_dt(token.created_at) or utc_now_dt()
+        expires_dt = _as_utc_dt(token.expires_at) or utc_now_dt()
+
+        def _op(conn: psycopg.Connection[Any]) -> UserTokenRecord:
+            with conn.transaction():
+                conn.execute(
+                    f"""
+                    UPDATE {s}.user_tokens
+                    SET used_at = %s
+                    WHERE officer_id = %s AND purpose = %s AND used_at IS NULL
+                    """,
+                    (created_dt, token.officer_id, token.purpose),
+                )
+                conn.execute(
+                    f"""
+                    INSERT INTO {s}.user_tokens (
+                        id, officer_id, purpose, token_hash, expires_at, used_at, created_at, created_by
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        token.id,
+                        token.officer_id,
+                        token.purpose,
+                        token.token_hash,
+                        expires_dt,
+                        _as_utc_dt(token.used_at),
+                        created_dt,
+                        token.created_by,
+                    ),
+                )
+            return replace(token)
+
+        return self._run_with_conn_retry(_op)
+
+    def consume_user_token(
+        self,
+        *,
+        token_hash: str,
+        purpose: str,
+        now_iso: str,
+    ) -> UserTokenRecord | None:
+        import hmac
+
+        s = self.schema
+        now_dt = _as_utc_dt(now_iso) or utc_now_dt()
+
+        def _op(conn: psycopg.Connection[Any]) -> UserTokenRecord | None:
+            with conn.transaction():
+                row = conn.execute(
+                    f"""
+                    SELECT * FROM {s}.user_tokens
+                    WHERE token_hash = %s
+                    LIMIT 1
+                    FOR UPDATE
+                    """,
+                    (token_hash,),
+                ).fetchone()
+                if row is None:
+                    return None
+                if not hmac.compare_digest(str(row["token_hash"]), token_hash):
+                    return None
+                if str(row["purpose"]) != purpose or row["used_at"] is not None:
+                    return None
+                exp_dt = _as_utc_dt(row["expires_at"])
+                if exp_dt is None or exp_dt <= now_dt:
+                    return None
+                conn.execute(
+                    f"UPDATE {s}.user_tokens SET used_at = %s WHERE id = %s AND used_at IS NULL",
+                    (now_dt, row["id"]),
+                )
+                return UserTokenRecord(
+                    id=str(row["id"]),
+                    officer_id=str(row["officer_id"]),
+                    purpose=row["purpose"],  # type: ignore[arg-type]
+                    token_hash=str(row["token_hash"]),
+                    expires_at=exp_dt.isoformat(),
+                    used_at=now_dt.isoformat(),
+                    created_at=(_as_utc_dt(row["created_at"]) or now_dt).isoformat(),
+                    created_by=row["created_by"],
+                )
 
         return self._run_with_conn_retry(_op)
 

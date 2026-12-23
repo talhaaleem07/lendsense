@@ -26,6 +26,7 @@ from agent.params import PolicyParams, load_policy_params
 from api.artifacts_fetch import ArtifactFetchError, ensure_artifacts_from_github_release
 from api.config import PROJECT_ROOT, Settings, validate_startup_config
 from api.crypto import DocumentKeyring, parse_encryption_keyring
+from api.email import ConsoleEmailSender, EmailSender, SmtpEmailSender
 from api.db import (
     PooledPolicyStore,
     SchemaPostgresSaver,
@@ -47,6 +48,7 @@ from api.repository import (
     PostgresRepository,
     Repository,
     SqliteRepository,
+    _as_utc_dt,
 )
 from api.security import (
     AuthenticatedOfficer,
@@ -161,6 +163,7 @@ class ServiceOverrides:
     mono_clock: Callable[[], float] | None = None
     document_scanner: DocumentScanner | None = None
     keyring: DocumentKeyring | None = None
+    email_sender: EmailSender | None = None
 
 
 @dataclass
@@ -201,6 +204,7 @@ class AppServices:
     drift_reference: dict[str, Any] | None = None
     document_scanner: DocumentScanner = field(default_factory=NullDocumentScanner)
     keyring: DocumentKeyring = field(default_factory=lambda: DocumentKeyring(active_key_id="k1", keys={}))
+    email_sender: EmailSender = field(default_factory=ConsoleEmailSender)
 
     def now_dt(self) -> datetime:
         return datetime.fromtimestamp(float(self.clock()), tz=timezone.utc)
@@ -268,6 +272,22 @@ def build_app_services(
             retired_keyring_raw=settings.document_encryption_keyring,
         )
         keyring = DocumentKeyring(active_key_id=active_kid, keys=key_map)
+
+    if ov.email_sender is not None:
+        email_sender: EmailSender = ov.email_sender
+    elif settings.email_sender == "smtp":
+        email_sender = SmtpEmailSender(
+            host=settings.smtp_host,
+            port=settings.smtp_port,
+            username=settings.smtp_username,
+            password=settings.smtp_password,
+            from_addr=settings.smtp_from,
+        )
+    else:
+        email_sender = ConsoleEmailSender(
+            logger_name=API_LOGGER_NAME,
+            unmask_in_dev=settings.deployment_mode == "demo",
+        )
 
     if settings.artifacts_source == "github_release":
         fetch_target = settings.model_dir or settings.artifacts_dir
@@ -484,6 +504,7 @@ def build_app_services(
         drift_reference=load_drift_reference(settings.model_dir, PROJECT_ROOT),
         document_scanner=scanner,
         keyring=keyring,
+        email_sender=email_sender,
     )
 
 
@@ -573,10 +594,17 @@ def get_current_officer(
         raise UnauthorizedError("Authentication token has been revoked.", reason="token_revoked")
 
     officer = svc.repo.get_officer_by_id(claims.sub)
-    if officer is None or not officer.active:
+    if officer is None or not officer.active or officer.status != "active":
         _enforce_unauth_rate_limit(request, svc)
         _record_token_rejected(svc, "inactive_or_unknown_officer")
         raise UnauthorizedError("Authentication credentials are no longer active.", reason="inactive_officer")
+
+    if officer.password_changed_at:
+        pw_dt = _as_utc_dt(officer.password_changed_at)
+        if pw_dt is not None and claims.iat < int(pw_dt.timestamp()):
+            _enforce_unauth_rate_limit(request, svc)
+            _record_token_rejected(svc, "token_revoked")
+            raise UnauthorizedError("Authentication token has been revoked.", reason="token_revoked")
 
     if officer.role != claims.role:
         _enforce_unauth_rate_limit(request, svc)

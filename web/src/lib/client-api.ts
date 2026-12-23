@@ -40,7 +40,7 @@ export function isServerUnavailableError(err: unknown): boolean {
 }
 
 export interface BffRequestOptions<T> {
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "PATCH";
   body?: unknown;
   formData?: FormData;
   schema: z.ZodType<T>;

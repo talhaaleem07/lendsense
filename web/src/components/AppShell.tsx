@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { clsx } from "clsx";
-import { FilePlus2, FolderKanban, LogOut, ShieldCheck } from "lucide-react";
+import { FilePlus2, FolderKanban, LogOut, ShieldCheck, Users } from "lucide-react";
 import { z } from "zod";
 import { bffRequest } from "@/lib/client-api";
 import { isAdminRole, isUnderwriterRole } from "@/lib/constants";
@@ -70,11 +70,18 @@ export function AppShell({
     );
   }
   if (isAdminRole(officer.role)) {
-    navItems.push({
-      href: "/admin",
-      label: "Admin",
-      icon: <ShieldCheck className="h-4 w-4" aria-hidden="true" />,
-    });
+    navItems.push(
+      {
+        href: "/admin",
+        label: "Admin",
+        icon: <ShieldCheck className="h-4 w-4" aria-hidden="true" />,
+      },
+      {
+        href: "/admin/users",
+        label: "Users",
+        icon: <Users className="h-4 w-4" aria-hidden="true" />,
+      },
+    );
   }
 
   const handleLogout = async () => {
