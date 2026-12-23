@@ -31,7 +31,11 @@ Last updated: 2026-12-23
   - Design brief (`reports/ui_redesign_brief.md`), component catalogue (`reports/ui_components.md`), CSS tokens (light + `prefers-color-scheme: dark`), `Inter` via `next/font/google`
   - `AppShell` mobile drawer (`<768px` Radix Dialog), user menu (`DropdownMenu`), `/config` `Demo`/`Production` badge, restyled `error.tsx` & `not-found.tsx`
   - Split `/login` layout, `PasswordInput` Caps Lock hint, shared `PasswordPolicyChecklist` + strength meter on `/account/password`, `/accept-invite`, `/reset-password`
-- **P5–P6 — Web UI Overhaul (Remaining Views) & Screenshots**: **MISSING**
+- **P5 — Applications List, New-Application Wizard & Document/Assistant**: **DONE** (`232 passed, 7 skipped` offline pytest incl. 3 in `test_p5_list_and_file.py`; `52 passed` web Vitest across 14 files incl. `p5-views.test.tsx`; `eslint .` 0 errors; `tsc --noEmit` 0 errors; `next build` succeeded; `npm audit` 0 vulnerabilities; real-stack Edge screenshots in `reports/ui_redesign/p5-*.png`)
+  - Backend: `GET /applications` server-side `q`, `zone`, `sort` (`updated` | `amount`) across all repositories (`api/repository.py`, `api/main.py`); `GET /applications/{id}/documents/{version}/file` streaming PDF endpoint (`application/pdf`, `inline`, `nosniff`, `CSP: sandbox`, `no-store`, `document_viewed` audit, AES-256-GCM decryption, `VISIBILITY_SCOPE` + `403` for admin); OpenAPI & `api-types.generated.ts` regenerated
+  - BFF: `fetchUpstreamStream` (`web/src/lib/api-server.ts`) and `isBinaryStream` pass-through in `web/src/app/api/bff/[...path]/route.ts` + `web/src/lib/bff-security.ts`
+  - Web: Overhauled `ApplicationsListView.tsx` (`My queue`, `q`/`status`/`zone`/`sort`, pagination, `ResponsiveTable`, `Tooltip` PKT timestamps, scoring auto-refresh), `NewApplicationView.tsx` (4-step `Stepper` wizard, per-step `zod` validation, PKR formatting, memory-only `beforeunload`, `/config`-gated sample loader, `n of 205` coverage badge, `submittingRef` double-submit guard), and `ApplicationDetailView.tsx` (sticky header + 5-stage `Stepper`, `"What happens next"` + `KeyValue` Summary cards, `/config` upload requirements, progress bar, full P2a error mapping, `"Open document"` streaming links, 5-step Assistant progress panel)
+- **P6 — Review, Audit & Admin Views Overhaul + README Screenshots**: **MISSING**
 
 ## Exact Next Step
-Run P5–P6 (remaining UI view overhaul and README screenshots).
+Run P6 (remaining Review/Audit/Admin view overhaul and README screenshots).

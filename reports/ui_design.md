@@ -220,3 +220,11 @@ Playwright specs `web/e2e/e1..e4*.spec.ts` and harness `web/scripts/e2e.mjs` →
 - **Design Tokens & Typography:** `Inter` via `next/font/google`, CSS custom properties (`light` + automatic `prefers-color-scheme: dark` with zero JS toggle/flash) mapped in Tailwind v4 `@theme inline` (`web/src/app/globals.css`, [ui_redesign_brief.md](ui_redesign_brief.md)).
 - **UI Primitives (`web/src/components/ui/`, [ui_components.md](ui_components.md)):** Upgraded with `class-variance-authority`, `tailwind-merge`, and Radix UI (`Dialog`, `DropdownMenu`, `Popover`, `Tooltip`, `VisuallyHidden`), including `BrandWordmark`, `PasswordInput` (Caps Lock hint), `ResponsiveTable`, `Stepper`, `Breadcrumbs`, `PageHeader`, `KeyValue`, `Stat`, and `Alert`.
 - **App Shell & Sign-in:** Sticky header with `/config` environment badge, Radix `DropdownMenu` account menu, `<768px` Radix `Dialog` slide-in mobile drawer (`44px` targets, route-change auto-close), split `/login` layout, and shared `PasswordPolicyChecklist` with strength meter across `/account/password`, `/accept-invite`, and `/reset-password` ([ui_redesign_notes.md](ui_redesign_notes.md)).
+
+---
+
+## 11. P5 Applications List, 4-Step Wizard & Document/Assistant
+
+- **Applications List (`/applications`):** `PageHeader` with live total count, `"My queue"` quick filter, server-side `q`/`status`/`zone`/`sort` controls, pagination, `ResponsiveTable` (sticky desktop table + mobile cards), `Tooltip` absolute PKT timestamps, and scoring auto-refresh.
+- **New Application (`/applications/new`):** 4-step `Stepper` (`Applicant`, `Loan`, `Employment & inputs`, `Review & create`), per-step `zod` validation, PKR display formatting, memory-only unsaved guard, `/config`-gated sample loader, and live `n of 205` model-input coverage counter.
+- **Detail & Document/Assistant (`/applications/[id]`):** Sticky header + 5-stage workflow `Stepper`, `"What happens next"` & `KeyValue` Summary cards, `/config`-driven Document upload requirements + progress bar + full P2a error mapping, BFF-streamed `"Open document"` (`GET /applications/{id}/documents/{version}/file`), and 5-step Assistant progress panel.

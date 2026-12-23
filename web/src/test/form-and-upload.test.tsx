@@ -130,9 +130,9 @@ describe("NewApplicationView validation, OpenAPI sync, Upload & Async Scoring Po
     render(<NewApplicationView />);
     await screen.findByText(/APP-0036/);
 
-    // Invalid empty submit focuses first invalid field (Full name)
+    // Step 1: Invalid empty Continue focuses first invalid field (Full name)
     await act(async () => {
-      fireEvent.submit(screen.getByRole("button", { name: "Create application" }).closest("form")!);
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     });
     const fullNameInput = document.querySelector('input[name="full_name"]') as HTMLInputElement;
     expect(document.activeElement).toBe(fullNameInput);
@@ -145,23 +145,39 @@ describe("NewApplicationView validation, OpenAPI sync, Upload & Async Scoring Po
     const downloadLink = screen.getByRole("link", { name: /Download slip_036\.pdf/i });
     expect(downloadLink).toHaveAttribute("href", "/demo/slips/slip_036.pdf");
 
-    // Client numeric validation catches out-of-range employment_years > 60
+    // Advance Step 1 -> Step 2 -> Step 3
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    });
+
+    // Step 3: Client numeric validation catches out-of-range employment_years > 60
     const empInput = document.querySelector('input[name="employment_years"]') as HTMLInputElement;
     fireEvent.change(empInput, { target: { value: "75" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Create application" }));
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     });
     expect(document.activeElement).toBe(empInput);
     expect(await screen.findByText(/must not exceed 60/i)).toBeInTheDocument();
 
-    // Fix & test server 422 mapping back to declared_monthly_income
+    // Fix & advance Step 3 -> Step 4 (Review & create)
     fireEvent.change(empInput, { target: { value: "3.5" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    });
+
+    // Test server 422 mapping back to declared_monthly_income (navigates back to Step 3 with error)
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Create application" }));
     });
     expect(await screen.findByText("Server rejected income threshold.")).toBeInTheDocument();
 
-    // Second submit succeeds and navigates
+    // Advance back to Step 4 & second submit succeeds and navigates
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Create application" }));
     });
@@ -292,7 +308,7 @@ describe("NewApplicationView validation, OpenAPI sync, Upload & Async Scoring Po
       fireEvent.click(screen.getByRole("button", { name: "Run assistant" }));
       await flushMicrotasksAndIO();
     });
-    expect(screen.getByText(/2\. Assistant scoring/i)).toBeInTheDocument();
+    expect(screen.getByText(/Reading document/i)).toBeInTheDocument();
 
     // Hide tab: polling pauses!
     const callsBeforeHide = getCalls;

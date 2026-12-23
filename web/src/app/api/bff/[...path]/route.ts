@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { callUpstreamApi } from "@/lib/api-server";
+import { callUpstreamApi, fetchUpstreamStream } from "@/lib/api-server";
 import {
   buildSafeErrorEnvelope,
   clearSessionCookie,
@@ -98,6 +98,60 @@ async function handleBff(
 
   const query = filterQueryString(new URL(request.url).searchParams, matched.allowedQueryKeys);
   const upstreamPath = `${matched.upstreamPath}${query}`;
+
+  if (matched.isBinaryStream) {
+    try {
+      const streamRes = await fetchUpstreamStream(upstreamPath, {
+        method: request.method,
+        token,
+        timeoutMs: matched.timeoutMs,
+        requestId: reqId,
+        clientIp: extractVisitorIpFromHeaders(request.headers),
+      });
+      if (!streamRes.ok) {
+        let errJson: unknown = null;
+        try {
+          errJson = await streamRes.json();
+        } catch {
+          errJson = null;
+        }
+        const safeErr = buildSafeErrorEnvelope(
+          streamRes.status === 404
+            ? "not_found"
+            : streamRes.status === 403
+              ? "forbidden"
+              : streamRes.status === 401
+                ? "unauthorized"
+                : "invalid_state",
+          typeof errJson === "object" &&
+            errJson !== null &&
+            "error" in errJson &&
+            typeof (errJson as { error?: { message?: unknown } }).error?.message === "string"
+            ? (errJson as { error: { message: string } }).error.message
+            : "Unable to stream requested document.",
+          reqId
+        );
+        return NextResponse.json(safeErr, {
+          status: streamRes.status,
+          headers: { "X-Request-ID": reqId, "Cache-Control": "no-store" },
+        });
+      }
+      const headers = new Headers({
+        "Content-Type": streamRes.headers.get("content-type") ?? "application/pdf",
+        "Content-Disposition": streamRes.headers.get("content-disposition") ?? 'inline; filename="document.pdf"',
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox",
+        "Cache-Control": "no-store",
+        "X-Request-ID": streamRes.headers.get("x-request-id") ?? reqId,
+      });
+      return new NextResponse(streamRes.body, { status: streamRes.status, headers });
+    } catch {
+      return NextResponse.json(
+        buildSafeErrorEnvelope("backend_unreachable", "Unable to stream document from backend.", reqId),
+        { status: 503, headers: { "X-Request-ID": reqId, "Cache-Control": "no-store" } }
+      );
+    }
+  }
 
   let upstreamBody: BodyInit | null = null;
   const upstreamHeaders: Record<string, string> = {};

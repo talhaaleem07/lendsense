@@ -310,7 +310,7 @@ describe("LoginView, ServerWaking, ApplicationsListView, and Session Expiry", ()
       await flushMicrotasksAndIO();
     });
     expect(screen.getByText("No matching applications")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Create application" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Clear filters" }).length).toBeGreaterThan(0);
   });
 
   it("hides admin links from officers and redirects on unauthorized event", async () => {

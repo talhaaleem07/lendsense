@@ -110,3 +110,36 @@ export async function callUpstreamApi(
     };
   }
 }
+
+export async function fetchUpstreamStream(
+  upstreamPathWithQuery: string,
+  options: UpstreamCallOptions = {}
+): Promise<Response> {
+  if (typeof window !== "undefined") {
+    throw new Error("fetchUpstreamStream is strictly server-side.");
+  }
+  const baseUrl = getApiBaseUrl();
+  const reqId = sanitizeRequestId(options.requestId);
+  const headers = new Headers(options.headers ?? {});
+  headers.delete("cookie");
+  headers.delete("Cookie");
+  headers.delete("x-gateway-key");
+  headers.delete("x-client-ip");
+  headers.set("X-Request-ID", reqId);
+  const gwKey = getApiGatewayKey();
+  if (gwKey) {
+    headers.set("X-Gateway-Key", gwKey);
+  }
+  if (options.clientIp) {
+    headers.set("X-Client-IP", options.clientIp);
+  }
+  if (options.token) {
+    headers.set("Authorization", `Bearer ${options.token}`);
+  }
+  return fetch(`${baseUrl}${upstreamPathWithQuery}`, {
+    method: options.method ?? "GET",
+    headers,
+    cache: "no-store",
+    signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
+  });
+}

@@ -10,5 +10,9 @@ export default async function ApplicationsPage() {
   if (session.state === "authenticated" && isAdminRole(session.officer.role)) {
     redirect("/admin");
   }
-  return <ApplicationsListView />;
+  return (
+    <ApplicationsListView
+      officerRole={session.state === "authenticated" ? session.officer.role : "officer"}
+    />
+  );
 }

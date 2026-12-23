@@ -150,6 +150,7 @@ export interface BffRouteMatch {
   upstreamPath: string;
   requiresAuth: boolean;
   isMultipartUpload: boolean;
+  isBinaryStream?: boolean;
   allowedQueryKeys: readonly string[];
   timeoutMs: number;
 }
@@ -211,7 +212,7 @@ export function matchBffRoute(
         upstreamPath: "/applications",
         requiresAuth: true,
         isMultipartUpload: false,
-        allowedQueryKeys: ["status", "limit", "offset"],
+        allowedQueryKeys: ["status", "my_queue", "q", "zone", "sort", "limit", "offset"],
         timeoutMs: 25_000,
       };
     }
@@ -242,6 +243,25 @@ export function matchBffRoute(
       };
     }
     return null;
+  }
+
+  if (
+    m === "GET" &&
+    segments.length === 5 &&
+    segments[0] === "applications" &&
+    ALLOWED_APPLICATION_ID_RE.test(segments[1]!) &&
+    segments[2] === "documents" &&
+    /^\d{1,4}$/.test(segments[3]!) &&
+    segments[4] === "file"
+  ) {
+    return {
+      upstreamPath: `/applications/${encodeURIComponent(segments[1]!)}/documents/${encodeURIComponent(segments[3]!)}/file`,
+      requiresAuth: true,
+      isMultipartUpload: false,
+      isBinaryStream: true,
+      allowedQueryKeys: [],
+      timeoutMs: 30_000,
+    };
   }
 
   if (segments.length === 3 && segments[0] === "applications") {

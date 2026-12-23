@@ -305,4 +305,40 @@ describe("BFF Allow-List, Session Cookies, CSRF, and Upstream Proxy Isolation", 
       }
     }
   });
+
+  it("streams binary PDF from GET /api/bff/applications/{id}/documents/{version}/file without JSON buffering", async () => {
+    const pdfBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF");
+    server.use(
+      http.get(`${UPSTREAM_BASE}/applications/APP-1/documents/2/file`, () => {
+        return new HttpResponse(pdfBytes, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": 'inline; filename="slip.pdf"',
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+            "Cache-Control": "no-store",
+          },
+        });
+      })
+    );
+
+    const req = new NextRequest(`${TEST_ORIGIN}/api/bff/applications/APP-1/documents/2/file`, {
+      method: "GET",
+      headers: {
+        cookie: `${SESSION_COOKIE_NAME}=fake.jwt.token`,
+      },
+    });
+    const res = await bffGet(req, {
+      params: Promise.resolve({ path: ["applications", "APP-1", "documents", "2", "file"] }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/pdf");
+    expect(res.headers.get("content-disposition")).toBe('inline; filename="slip.pdf"');
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("content-security-policy")).toBe("sandbox");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const out = new Uint8Array(await res.arrayBuffer());
+    expect(out).toEqual(pdfBytes);
+  });
 });

@@ -338,6 +338,10 @@ class Repository(Protocol):
         self,
         *,
         status: str | None = None,
+        statuses: tuple[str, ...] | None = None,
+        q: str | None = None,
+        zone: str | None = None,
+        sort: str = "updated",
         limit: int = 20,
         offset: int = 0,
         visible_to_officer_id: str | None = None,
@@ -362,6 +366,9 @@ class Repository(Protocol):
         ...
 
     def get_latest_document(self, application_id: str) -> DocumentRecord | None:
+        ...
+
+    def get_document_by_version(self, application_id: str, version: int) -> DocumentRecord | None:
         ...
 
     def list_documents(self, application_id: str) -> list[DocumentRecord]:
@@ -716,21 +723,48 @@ class InMemoryRepository:
         self,
         *,
         status: str | None = None,
+        statuses: tuple[str, ...] | None = None,
+        q: str | None = None,
+        zone: str | None = None,
+        sort: str = "updated",
         limit: int = 20,
         offset: int = 0,
         visible_to_officer_id: str | None = None,
     ) -> tuple[list[ApplicationListRow], int]:
+        q_norm = q.strip().lower() if q and q.strip() else None
         with self._lock:
             items = list(self._apps.values())
             if status is not None:
                 items = [a for a in items if a.status == status]
+            if statuses is not None:
+                allowed = set(statuses)
+                items = [a for a in items if a.status in allowed]
             if visible_to_officer_id is not None:
                 items = [
                     a
                     for a in items
                     if a.created_by == visible_to_officer_id or a.assigned_to == visible_to_officer_id
                 ]
-            items.sort(key=lambda a: (a.created_at, a.seq), reverse=True)
+            if q_norm is not None:
+                items = [
+                    a
+                    for a in items
+                    if q_norm in a.full_name.lower()
+                    or q_norm in (a.client_reference or "").lower()
+                    or q_norm in a.application_id.lower()
+                ]
+            if zone is not None:
+                filtered_zone: list[ApplicationRecord] = []
+                for a in items:
+                    cur = self.get_score_result(a.application_id)
+                    cur_zone = str(cur.payload.get("zone")) if cur else None
+                    if cur_zone == zone:
+                        filtered_zone.append(a)
+                items = filtered_zone
+            if sort == "amount":
+                items.sort(key=lambda a: (a.requested_loan_amount, a.seq), reverse=True)
+            else:
+                items.sort(key=lambda a: (a.updated_at, a.seq), reverse=True)
             total = len(items)
             records = [replace(a, model_inputs=dict(a.model_inputs)) for a in items[offset : offset + limit]]
         out: list[ApplicationListRow] = []
@@ -780,6 +814,13 @@ class InMemoryRepository:
             if not docs:
                 return None
             return replace(docs[-1])
+
+    def get_document_by_version(self, application_id: str, version: int) -> DocumentRecord | None:
+        with self._lock:
+            for d in self._docs.get(application_id) or []:
+                if d.version == version:
+                    return replace(d)
+            return None
 
     def list_documents(self, application_id: str) -> list[DocumentRecord]:
         with self._lock:
@@ -1842,20 +1883,43 @@ class SqliteRepository:
         self,
         *,
         status: str | None = None,
+        statuses: tuple[str, ...] | None = None,
+        q: str | None = None,
+        zone: str | None = None,
+        sort: str = "updated",
         limit: int = 20,
         offset: int = 0,
         visible_to_officer_id: str | None = None,
     ) -> tuple[list[ApplicationListRow], int]:
+        q_norm = q.strip().lower() if q and q.strip() else None
         with self._lock:
             clauses: list[str] = []
             params: list[Any] = []
             if status is not None:
                 clauses.append("a.status = ?")
                 params.append(status)
+            if statuses:
+                placeholders = ", ".join("?" for _ in statuses)
+                clauses.append(f"a.status IN ({placeholders})")
+                params.extend(statuses)
             if visible_to_officer_id is not None:
                 clauses.append("(a.created_by = ? OR a.assigned_to = ?)")
                 params.extend([visible_to_officer_id, visible_to_officer_id])
+            if q_norm is not None:
+                like = f"%{q_norm}%"
+                clauses.append("(lower(a.full_name) LIKE ? OR lower(COALESCE(a.client_reference, '')) LIKE ? OR lower(a.application_id) LIKE ?)")
+                params.extend([like, like, like])
+            if zone is not None:
+                clauses.append(
+                    "json_extract((SELECT sr.payload_json FROM scores sr WHERE sr.application_id = a.application_id AND sr.is_current = 1 ORDER BY sr.scored_at DESC LIMIT 1), '$.zone') = ?"
+                )
+                params.append(zone)
             where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            order_sql = (
+                "ORDER BY a.requested_loan_amount DESC, a.seq DESC"
+                if sort == "amount"
+                else "ORDER BY a.updated_at DESC, a.seq DESC"
+            )
             total_row = self._conn.execute(
                 f"SELECT COUNT(*) FROM applications a {where_sql}",
                 tuple(params),
@@ -1868,7 +1932,7 @@ class SqliteRepository:
                        (SELECT sr.payload_json FROM scores sr WHERE sr.application_id = a.application_id AND sr.is_current = 1 ORDER BY sr.scored_at DESC LIMIT 1) AS latest_score_json
                 FROM applications a
                 {where_sql}
-                ORDER BY a.created_at DESC, a.seq DESC
+                {order_sql}
                 LIMIT ? OFFSET ?
                 """,
                 query_params,
@@ -1966,6 +2030,14 @@ class SqliteRepository:
                 LIMIT 1
                 """,
                 (application_id,),
+            ).fetchone()
+            return self._row_to_doc(row) if row is not None else None
+
+    def get_document_by_version(self, application_id: str, version: int) -> DocumentRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM documents WHERE application_id = ? AND version = ? LIMIT 1",
+                (application_id, version),
             ).fetchone()
             return self._row_to_doc(row) if row is not None else None
 
@@ -3253,11 +3325,16 @@ class PostgresRepository:
         self,
         *,
         status: str | None = None,
+        statuses: tuple[str, ...] | None = None,
+        q: str | None = None,
+        zone: str | None = None,
+        sort: str = "updated",
         limit: int = 20,
         offset: int = 0,
         visible_to_officer_id: str | None = None,
     ) -> tuple[list[ApplicationListRow], int]:
         s = self.schema
+        q_norm = q.strip().lower() if q and q.strip() else None
 
         def _op(conn: psycopg.Connection[Any]) -> tuple[list[ApplicationListRow], int]:
             clauses: list[str] = []
@@ -3265,12 +3342,38 @@ class PostgresRepository:
             if status is not None:
                 clauses.append("a.status = %s")
                 params.append(status)
+            if statuses:
+                placeholders = ", ".join("%s" for _ in statuses)
+                clauses.append(f"a.status IN ({placeholders})")
+                params.extend(statuses)
             if visible_to_officer_id is not None:
                 clauses.append("(a.created_by = %s OR a.assigned_to = %s)")
                 params.extend([visible_to_officer_id, visible_to_officer_id])
+            if q_norm is not None:
+                like = f"%{q_norm}%"
+                clauses.append("(lower(a.full_name) LIKE %s OR lower(COALESCE(a.client_reference, '')) LIKE %s OR lower(a.id) LIKE %s)")
+                params.extend([like, like, like])
+            if zone is not None:
+                clauses.append("sr.zone = %s")
+                params.append(zone)
             where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            order_sql = (
+                "ORDER BY a.requested_loan_amount DESC, a.seq DESC"
+                if sort == "amount"
+                else "ORDER BY a.updated_at DESC, a.seq DESC"
+            )
+            join_sql = f"""
+                FROM {s}.applications a
+                LEFT JOIN LATERAL (
+                    SELECT zone, recommendation, requires_second_review
+                    FROM {s}.score_results
+                    WHERE application_id = a.id AND is_current = TRUE
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                ) sr ON TRUE
+            """
             cnt = conn.execute(
-                f"SELECT COUNT(*) AS cnt FROM {s}.applications a {where_sql}",
+                f"SELECT COUNT(*) AS cnt {join_sql} {where_sql}",
                 tuple(params),
             ).fetchone()
             query_params = tuple([*params, limit, offset])
@@ -3281,16 +3384,9 @@ class PostgresRepository:
                        sr.zone AS latest_zone,
                        sr.recommendation AS latest_recommendation,
                        sr.requires_second_review AS requires_second_review
-                FROM {s}.applications a
-                LEFT JOIN LATERAL (
-                    SELECT zone, recommendation, requires_second_review
-                    FROM {s}.score_results
-                    WHERE application_id = a.id AND is_current = TRUE
-                    ORDER BY created_at DESC
-                    LIMIT 1
-                ) sr ON TRUE
+                {join_sql}
                 {where_sql}
-                ORDER BY a.created_at DESC, a.seq DESC
+                {order_sql}
                 LIMIT %s OFFSET %s
                 """,
                 query_params,
@@ -3397,6 +3493,18 @@ class PostgresRepository:
                 LIMIT 1
                 """,
                 (application_id,),
+            ).fetchone()
+            return self._row_to_doc(row) if row is not None else None
+
+        return self._run_with_conn_retry(_op)
+
+    def get_document_by_version(self, application_id: str, version: int) -> DocumentRecord | None:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> DocumentRecord | None:
+            row = conn.execute(
+                f"SELECT * FROM {s}.documents WHERE application_id = %s AND version = %s LIMIT 1",
+                (application_id, version),
             ).fetchone()
             return self._row_to_doc(row) if row is not None else None
 

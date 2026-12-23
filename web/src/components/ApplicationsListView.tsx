@@ -2,18 +2,30 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertCircle, ChevronLeft, ChevronRight, FilePlus2, RefreshCw } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  FilePlus2,
+  Filter,
+  FolderOpen,
+  Inbox,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  X,
+} from "lucide-react";
 import { bffRequest, BffClientError, isServerUnavailableError } from "@/lib/client-api";
 import {
+  APPLICATION_STATUS_LABELS,
   formatKarachiDateTime,
   formatPkr,
   formatRecommendation,
-  APPLICATION_STATUS_LABELS,
 } from "@/lib/format";
 import {
   APPLICATION_STATUS_VALUES,
   ApplicationListResponseSchema,
   type ApplicationSummary,
+  type OfficerRole,
 } from "@/lib/schemas";
 import { RateLimitCountdown, useRateLimitCountdown } from "@/components/RateLimitCountdown";
 import { useServerStatus } from "@/components/ServerWaking";
@@ -21,12 +33,15 @@ import { Button } from "@/components/ui/Button";
 import {
   Badge,
   Card,
+  EmptyState,
+  PageHeader,
+  ResponsiveTable,
   Skeleton,
   StatusBadge,
-  Table,
   ZoneBadge,
 } from "@/components/ui/DataDisplay";
-import { Select } from "@/components/ui/FormControls";
+import { Input, Select } from "@/components/ui/FormControls";
+import { Alert, Tooltip } from "@/components/ui/Interactive";
 
 const STATUS_OPTIONS = [
   { value: "", label: "All statuses" },
@@ -36,10 +51,38 @@ const STATUS_OPTIONS = [
   })),
 ];
 
+const ZONE_OPTIONS = [
+  { value: "", label: "All risk zones" },
+  { value: "low", label: "Low risk" },
+  { value: "medium", label: "Medium risk" },
+  { value: "high", label: "High risk" },
+  { value: "unavailable", label: "Unavailable" },
+];
+
+const SORT_OPTIONS = [
+  { value: "updated", label: "Recently updated" },
+  { value: "amount", label: "Highest loan amount" },
+];
+
+function formatRelativeTime(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  const diffSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.round(diffHr / 24);
+  return `${diffDay}d ago`;
+}
+
 export function ApplicationsListView({
   pollIntervalMs = 2500,
+  officerRole = "officer",
 }: {
   pollIntervalMs?: number;
+  officerRole?: OfficerRole;
 } = {}) {
   const { triggerWaking, markReady } = useServerStatus();
 
@@ -48,6 +91,12 @@ export function ApplicationsListView({
   const [limit] = useState(20);
   const [offset, setOffset] = useState(0);
   const [statusFilter, setStatusFilter] = useState("");
+  const [zoneFilter, setZoneFilter] = useState("");
+  const [sortBy, setSortBy] = useState<"updated" | "amount">("updated");
+  const [searchInput, setSearchInput] = useState("");
+  const [appliedQuery, setAppliedQuery] = useState("");
+  const [myQueueOnly, setMyQueueOnly] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -55,6 +104,8 @@ export function ApplicationsListView({
 
   useRateLimitCountdown(rateLimitSeconds, setRateLimitSeconds);
   const mountedRef = useRef(true);
+
+  const effectiveStatus = myQueueOnly ? "" : statusFilter;
 
   const loadList = useCallback(
     async (opts: { background?: boolean } = {}) => {
@@ -68,7 +119,11 @@ export function ApplicationsListView({
       const params = new URLSearchParams();
       params.set("limit", String(limit));
       params.set("offset", String(offset));
-      if (statusFilter) params.set("status", statusFilter);
+      if (myQueueOnly) params.set("my_queue", "true");
+      else if (effectiveStatus) params.set("status", effectiveStatus);
+      if (zoneFilter) params.set("zone", zoneFilter);
+      if (appliedQuery) params.set("q", appliedQuery);
+      if (sortBy !== "updated") params.set("sort", sortBy);
 
       try {
         const res = await bffRequest(`/api/bff/applications?${params.toString()}`, {
@@ -88,7 +143,7 @@ export function ApplicationsListView({
             setRateLimitSeconds(err.retryAfterSeconds ?? 30);
           } else if (isServerUnavailableError(err)) {
             triggerWaking();
-            setErrorMsg("Waiting for the demo server to wake up before loading applications.");
+            setErrorMsg("The backend server is waking up. Please retry in a moment.");
           } else {
             setErrorMsg(err.message);
           }
@@ -102,7 +157,7 @@ export function ApplicationsListView({
         }
       }
     },
-    [limit, markReady, offset, statusFilter, triggerWaking]
+    [limit, offset, myQueueOnly, effectiveStatus, zoneFilter, appliedQuery, sortBy, triggerWaking, markReady]
   );
 
   useEffect(() => {
@@ -119,275 +174,373 @@ export function ApplicationsListView({
     };
   }, [loadList]);
 
-  // Auto-refresh while any visible row is actively scoring
-  const hasActiveScoring = items.some((row) => row.status === "scoring");
+  const hasScoringRow = items.some((item) => item.status === "scoring");
   useEffect(() => {
-    if (!hasActiveScoring) return;
-    const timer = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        return;
-      }
+    if (!hasScoringRow || rateLimitSeconds > 0) return;
+    const id = window.setInterval(() => {
       void loadList({ background: true });
     }, pollIntervalMs);
-    return () => window.clearInterval(timer);
-  }, [hasActiveScoring, loadList, pollIntervalMs]);
+    return () => window.clearInterval(id);
+  }, [hasScoringRow, rateLimitSeconds, pollIntervalMs, loadList]);
 
-  const startRow = total === 0 ? 0 : offset + 1;
-  const endRow = Math.min(total, offset + items.length);
-  const canPrev = offset > 0;
-  const canNext = offset + limit < total;
+  const hasFilters = Boolean(effectiveStatus || zoneFilter || appliedQuery || myQueueOnly);
+
+  const clearFilters = () => {
+    setMyQueueOnly(false);
+    setStatusFilter("");
+    setZoneFilter("");
+    setSearchInput("");
+    setAppliedQuery("");
+    setSortBy("updated");
+    setOffset(0);
+  };
+
+  const fromIdx = total === 0 ? 0 : offset + 1;
+  const toIdx = Math.min(total, offset + items.length);
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Applications</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Track uploaded salary slips, asynchronous scoring status, and review readiness.
-          </p>
-        </div>
+      <PageHeader
+        title={`Loan Applications (${total})`}
+        subtitle="Track applicant intake, salary-slip verification, calibrated risk, and officer decisions."
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => void loadList({ background: true })}
+              loading={refreshing}
+              loadingLabel="Refreshing..."
+              disabled={rateLimitSeconds > 0}
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              <span>Refresh</span>
+            </Button>
+            <Link
+              href="/applications/new"
+              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-accent-fg hover:bg-accent-hover transition-colors duration-150"
+            >
+              <FilePlus2 className="h-4 w-4" aria-hidden="true" />
+              <span>New application</span>
+            </Link>
+          </>
+        }
+      />
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="secondary"
-            onClick={() => void loadList({ background: true })}
-            loading={refreshing}
-            loadingLabel="Refreshing"
-            disabled={rateLimitSeconds > 0}
-          >
-            <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            <span>Refresh</span>
-          </Button>
-          <Link
-            href="/applications/new"
-            className="inline-flex min-h-10 items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800"
-          >
-            <FilePlus2 className="h-4 w-4" aria-hidden="true" />
-            <span>New application</span>
-          </Link>
-        </div>
-      </div>
+      {rateLimitSeconds > 0 && (
+        <RateLimitCountdown
+          secondsRemaining={rateLimitSeconds}
+          message="Request rate limit reached. Automatic refresh paused."
+        />
+      )}
 
+      {hasScoringRow && (
+        <p className="text-xs font-medium text-muted" role="status" aria-live="polite">
+          Auto-refreshing while scoring completes…
+        </p>
+      )}
+
+      {/* Search, Quick Filter, Status/Zone/Sort Controls */}
       <Card>
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="w-full sm:w-64">
-            <Select
-              label="Filter by status"
-              options={STATUS_OPTIONS}
-              value={statusFilter}
-              onChange={(e) => {
-                setOffset(0);
-                setStatusFilter(e.target.value);
-              }}
-            />
-          </div>
-          <div className="flex items-center gap-3 text-xs text-slate-600 tabular-nums">
-            {hasActiveScoring && (
-              <Badge tone="info">Auto-refreshing while scoring completes</Badge>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant={myQueueOnly ? "primary" : "secondary"}
+                size="sm"
+                aria-pressed={myQueueOnly}
+                onClick={() => {
+                  setMyQueueOnly((v) => !v);
+                  setStatusFilter("");
+                  setOffset(0);
+                }}
+              >
+                <Inbox className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  My queue (
+                  {officerRole === "senior_officer" ? "2nd review & escalations" : "Pending review"}
+                  )
+                </span>
+              </Button>
+              {hasFilters && (
+                <Button variant="ghost" size="sm" onClick={clearFilters}>
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Clear filters</span>
+                </Button>
+              )}
+            </div>
+            {hasScoringRow && (
+              <Badge tone="info" icon={<RefreshCw className="h-3 w-3 animate-spin" aria-hidden="true" />}>
+                Auto-refreshing scoring runs
+              </Badge>
             )}
-            <span>
-              Showing {startRow}–{endRow} of {total}
-            </span>
           </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setAppliedQuery(searchInput.trim());
+              setOffset(0);
+            }}
+            className="grid gap-3 md:grid-cols-12"
+          >
+            <div className="md:col-span-5">
+              <Input
+                label="Search applicant or reference"
+                name="q"
+                type="search"
+                placeholder="Name, client ref, or APP-..."
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+              />
+            </div>
+            <div className="md:col-span-2">
+              <Select
+                label="Filter by status"
+                options={STATUS_OPTIONS}
+                value={effectiveStatus}
+                disabled={myQueueOnly}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setOffset(0);
+                }}
+              />
+            </div>
+            <div className="md:col-span-2">
+              <Select
+                label="Risk zone"
+                options={ZONE_OPTIONS}
+                value={zoneFilter}
+                onChange={(e) => {
+                  setZoneFilter(e.target.value);
+                  setOffset(0);
+                }}
+              />
+            </div>
+            <div className="md:col-span-2">
+              <Select
+                label="Sort by"
+                options={SORT_OPTIONS}
+                value={sortBy}
+                onChange={(e) => {
+                  setSortBy(e.target.value === "amount" ? "amount" : "updated");
+                  setOffset(0);
+                }}
+              />
+            </div>
+            <div className="flex items-end md:col-span-1">
+              <Button type="submit" variant="secondary" className="w-full" aria-label="Apply search">
+                <Search className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </div>
+          </form>
         </div>
       </Card>
 
-      {rateLimitSeconds > 0 && <RateLimitCountdown secondsRemaining={rateLimitSeconds} />}
+      {errorMsg && (
+        <Alert tone="danger" title="Could not load applications">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>{errorMsg}</span>
+            <Button variant="secondary" size="sm" onClick={() => void loadList()}>
+              Retry
+            </Button>
+          </div>
+        </Alert>
+      )}
 
       {loading ? (
         <Card>
           <div className="space-y-3" aria-label="Loading applications">
-            <Skeleton className="h-8 w-full" />
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
-          </div>
-        </Card>
-      ) : errorMsg ? (
-        <Card>
-          <div role="alert" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-2.5 text-sm text-rose-900">
-              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-700" aria-hidden="true" />
-              <div>
-                <p className="font-semibold">Could not load applications</p>
-                <p className="text-slate-700">{errorMsg}</p>
-              </div>
-            </div>
-            <Button variant="primary" onClick={() => void loadList()}>
-              Retry
-            </Button>
           </div>
         </Card>
       ) : items.length === 0 ? (
-        <Card>
-          <div className="py-8 text-center">
-            <h2 className="text-base font-semibold text-slate-900">
-              {statusFilter ? "No matching applications" : "No applications yet"}
-            </h2>
-            <p className="mt-1 text-sm text-slate-600">
-              {statusFilter
-                ? "Try clearing the status filter or creating a new demo application."
-                : "Create an underwriting case or load one of the 6 fictional demo samples."}
-            </p>
-            <div className="mt-5 flex flex-wrap justify-center gap-3">
-              {statusFilter && (
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setStatusFilter("");
-                    setOffset(0);
-                  }}
-                >
-                  Clear filter
-                </Button>
-              )}
+        hasFilters ? (
+          <EmptyState
+            icon={<Filter className="h-8 w-8" aria-hidden="true" />}
+            title="No matching applications"
+            description="Adjust or clear your search query, status, or risk zone filters."
+            action={
+              <Button variant="secondary" onClick={clearFilters}>
+                Clear filters
+              </Button>
+            }
+          />
+        ) : (
+          <EmptyState
+            icon={<FolderOpen className="h-8 w-8" aria-hidden="true" />}
+            title="No applications yet"
+            description="Create a new loan application to upload a salary slip and run underwriting checks."
+            action={
               <Link
                 href="/applications/new"
-                className="inline-flex min-h-10 items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800"
+                className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-accent-fg hover:bg-accent-hover"
               >
                 <FilePlus2 className="h-4 w-4" aria-hidden="true" />
-                <span>Create application</span>
+                <span>Create first application</span>
               </Link>
-            </div>
-          </div>
-        </Card>
+            }
+          />
+        )
       ) : (
-        <>
-          {/* Desktop table */}
-          <div className="hidden md:block">
-            <Table caption="Loan applications queue">
-              <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-600">
-                <tr>
-                  <th scope="col" className="px-4 py-3 font-semibold">Application</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Applicant</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Employer</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Requested / Term</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Status</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Risk Zone</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Recommendation</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Review Tier</th>
-                  <th scope="col" className="px-4 py-3 font-semibold">Updated</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 bg-white">
-                {items.map((item) => (
-                  <tr key={item.application_id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-mono text-xs font-semibold">
-                      <Link
-                        href={`/applications/${encodeURIComponent(item.application_id)}`}
-                        className="text-blue-700 underline-offset-2 hover:underline"
+        <ResponsiveTable
+          caption="Loan applications"
+          rows={items}
+          getKey={(r) => r.application_id}
+          renderDesktopHeader={() => (
+            <tr>
+              <th scope="col" className="sticky top-0 bg-subtle px-4 py-3">
+                Applicant
+              </th>
+              <th scope="col" className="sticky top-0 bg-subtle px-4 py-3">
+                Status
+              </th>
+              <th scope="col" className="sticky top-0 bg-subtle px-4 py-3">
+                Loan Amount
+              </th>
+              <th scope="col" className="sticky top-0 bg-subtle px-4 py-3">
+                Zone / Recommendation
+              </th>
+              <th scope="col" className="sticky top-0 bg-subtle px-4 py-3">
+                Updated
+              </th>
+              <th scope="col" className="sticky top-0 bg-subtle px-4 py-3 text-right">
+                Action
+              </th>
+            </tr>
+          )}
+          renderDesktopRow={(item) => (
+            <tr key={item.application_id} className="hover:bg-subtle/60 transition-colors duration-150">
+              <td className="px-4 py-3">
+                <Link
+                  href={`/applications/${item.application_id}`}
+                  className="font-semibold text-accent hover:underline"
+                >
+                  {item.full_name}
+                </Link>
+                <p className="text-xs text-muted tabular-nums">
+                  <span className="font-mono">{item.application_id}</span> • {item.employer_name}
+                  {item.client_reference ? ` • Ref ${item.client_reference}` : ""}
+                </p>
+              </td>
+              <td className="px-4 py-3">
+                <StatusBadge status={item.status} />
+              </td>
+              <td className="px-4 py-3 tabular-nums">
+                <p className="font-medium text-primary">{formatPkr(item.requested_loan_amount)}</p>
+                <p className="text-xs text-muted">{item.loan_term_months} months</p>
+              </td>
+              <td className="px-4 py-3">
+                {item.latest_zone ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <ZoneBadge zone={item.latest_zone} />
+                    {item.latest_recommendation && (
+                      <span className="text-xs text-secondary">
+                        {formatRecommendation(item.latest_recommendation)}
+                      </span>
+                    )}
+                    {item.requires_second_review && (
+                      <Badge
+                        tone="warning"
+                        icon={<ShieldAlert className="h-3 w-3" aria-hidden="true" />}
                       >
-                        {item.application_id}
-                      </Link>
-                    </td>
-                    <td className="px-4 py-3 font-medium text-slate-900">{item.full_name}</td>
-                    <td className="px-4 py-3 text-slate-700">{item.employer_name}</td>
-                    <td className="px-4 py-3 tabular-nums text-slate-900">
-                      <div>{formatPkr(item.requested_loan_amount)}</div>
-                      <div className="text-xs text-slate-600">{item.loan_term_months} months</div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <StatusBadge status={item.status} />
-                    </td>
-                    <td className="px-4 py-3">
-                      <ZoneBadge zone={item.latest_zone} />
-                    </td>
-                    <td className="px-4 py-3 text-slate-800">
-                      {formatRecommendation(item.latest_recommendation)}
-                    </td>
-                    <td className="px-4 py-3">
-                      {item.requires_second_review === true ? (
-                        <Badge tone="warning">2nd review req.</Badge>
-                      ) : item.requires_second_review === false ? (
-                        <span className="text-xs text-slate-600">Standard</span>
-                      ) : (
-                        <span className="text-xs text-slate-500">—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-xs tabular-nums text-slate-600">
-                      {formatKarachiDateTime(item.updated_at)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-          </div>
-
-          {/* Mobile card layout (>= 360px screens) */}
-          <ul className="space-y-3 md:hidden" aria-label="Applications list">
-            {items.map((item) => (
-              <li
-                key={item.application_id}
-                className="rounded-lg border border-slate-200 bg-white p-4 shadow-xs"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <Link
-                      href={`/applications/${encodeURIComponent(item.application_id)}`}
-                      className="font-mono text-sm font-semibold text-blue-700 hover:underline"
-                    >
-                      {item.application_id}
-                    </Link>
-                    <p className="font-semibold text-slate-900">{item.full_name}</p>
-                    <p className="text-xs text-slate-600">{item.employer_name}</p>
+                        4-eyes
+                      </Badge>
+                    )}
                   </div>
-                  <StatusBadge status={item.status} />
+                ) : (
+                  <span className="text-xs text-muted">Not scored yet</span>
+                )}
+              </td>
+              <td className="px-4 py-3 text-xs text-muted tabular-nums">
+                <Tooltip content={formatKarachiDateTime(item.updated_at)}>
+                  <span className="underline decoration-dotted cursor-help">
+                    {formatRelativeTime(item.updated_at)}
+                  </span>
+                </Tooltip>
+              </td>
+              <td className="px-4 py-3 text-right">
+                <Link
+                  href={`/applications/${item.application_id}`}
+                  className="inline-flex min-h-8 items-center rounded-md border border-border-strong bg-surface px-3 py-1 text-xs font-medium text-primary hover:bg-subtle"
+                >
+                  Open
+                </Link>
+              </td>
+            </tr>
+          )}
+          renderMobileCard={(item) => (
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <Link
+                    href={`/applications/${item.application_id}`}
+                    className="font-semibold text-accent hover:underline"
+                  >
+                    {item.full_name}
+                  </Link>
+                  <p className="text-xs text-muted tabular-nums">
+                    {item.application_id} • {item.employer_name}
+                  </p>
                 </div>
+                <StatusBadge status={item.status} />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary tabular-nums">
+                <span className="font-medium text-primary">
+                  {formatPkr(item.requested_loan_amount)} • {item.loan_term_months} mo
+                </span>
+                <span>{formatRelativeTime(item.updated_at)}</span>
+              </div>
+              {item.latest_zone && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <ZoneBadge zone={item.latest_zone} />
+                  {item.latest_recommendation && (
+                    <span className="text-xs text-secondary">
+                      {formatRecommendation(item.latest_recommendation)}
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="pt-1">
+                <Link
+                  href={`/applications/${item.application_id}`}
+                  className="inline-flex min-h-10 w-full items-center justify-center rounded-md border border-border-strong bg-surface px-3 py-2 text-sm font-medium text-primary hover:bg-subtle"
+                >
+                  Open application
+                </Link>
+              </div>
+            </div>
+          )}
+        />
+      )}
 
-                <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <dt className="text-slate-500">Requested / Term</dt>
-                    <dd className="font-medium tabular-nums text-slate-900">
-                      {formatPkr(item.requested_loan_amount)} ({item.loan_term_months} mo)
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-slate-500">Zone & Rec.</dt>
-                    <dd className="mt-0.5 flex flex-wrap items-center gap-1">
-                      <ZoneBadge zone={item.latest_zone} />
-                      {item.latest_recommendation && (
-                        <span className="text-slate-700">
-                          {formatRecommendation(item.latest_recommendation)}
-                        </span>
-                      )}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-slate-500">Review Tier</dt>
-                    <dd className="mt-0.5">
-                      {item.requires_second_review ? "2nd review required" : "Standard"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-slate-500">Updated</dt>
-                    <dd className="tabular-nums text-slate-700">
-                      {formatKarachiDateTime(item.updated_at)}
-                    </dd>
-                  </div>
-                </dl>
-              </li>
-            ))}
-          </ul>
-
-          <div className="flex items-center justify-between pt-2">
+      {total > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted tabular-nums">
+          <p>
+            Showing {fromIdx}–{toIdx} of {total} applications
+          </p>
+          <div className="flex items-center gap-2">
             <Button
               variant="secondary"
-              disabled={!canPrev || refreshing}
+              size="sm"
+              disabled={offset === 0 || loading}
               onClick={() => setOffset((prev) => Math.max(0, prev - limit))}
             >
-              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Previous</span>
             </Button>
             <Button
               variant="secondary"
-              disabled={!canNext || refreshing}
+              size="sm"
+              disabled={offset + limit >= total || loading}
               onClick={() => setOffset((prev) => prev + limit)}
             >
               <span>Next</span>
-              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
           </div>
-        </>
+        </div>
       )}
     </div>
   );

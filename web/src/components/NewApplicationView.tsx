@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertCircle, ChevronDown, ChevronRight, Download } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, HelpCircle, Sparkles } from "lucide-react";
+import { z } from "zod";
 import { bffRequest, BffClientError, isServerUnavailableError } from "@/lib/client-api";
 import type { DemoSampleItem } from "@/lib/demo-samples";
+import { formatPkr } from "@/lib/format";
 import { usePublicConfig } from "@/lib/public-config";
 import {
   ApplicationCreateSchema,
@@ -17,23 +19,88 @@ import {
 import { RateLimitCountdown, useRateLimitCountdown } from "@/components/RateLimitCountdown";
 import { useServerStatus } from "@/components/ServerWaking";
 import { Button } from "@/components/ui/Button";
-import { Card } from "@/components/ui/DataDisplay";
+import {
+  Badge,
+  Breadcrumbs,
+  Card,
+  KeyValue,
+  PageHeader,
+  Stepper,
+} from "@/components/ui/DataDisplay";
 import { Input, Select } from "@/components/ui/FormControls";
-import { useToast } from "@/components/ui/Interactive";
+import { Alert, Tooltip, useToast } from "@/components/ui/Interactive";
 
 type FieldErrorMap = Record<string, string>;
 
+const STEP_DEFS = [
+  { id: "applicant", label: "Applicant" },
+  { id: "loan", label: "Loan" },
+  { id: "employment", label: "Employment & inputs" },
+  { id: "review", label: "Review & create" },
+] as const;
+
+const Step1Schema = z.object({
+  full_name: z
+    .string()
+    .trim()
+    .min(1, "Full name is required.")
+    .max(120, "Full name must not exceed 120 characters."),
+  client_reference: z.string().max(64).optional(),
+});
+
+const Step2Schema = z.object({
+  requested_loan_amount: z
+    .number({ error: "Enter a valid requested loan amount in PKR." })
+    .int("Requested loan amount must be a whole PKR integer.")
+    .min(10_000, "Requested loan amount must be at least PKR 10,000.")
+    .max(50_000_000, "Requested loan amount must not exceed PKR 50,000,000."),
+  loan_term_months: z
+    .number({ error: "Enter a valid loan term in months." })
+    .int("Loan term must be a whole number of months.")
+    .min(3, "Loan term must be at least 3 months.")
+    .max(120, "Loan term must not exceed 120 months."),
+});
+
+const Step3Schema = z.object({
+  employer_name: z
+    .string()
+    .trim()
+    .min(1, "Employer name is required.")
+    .max(120, "Employer name must not exceed 120 characters."),
+  designation: z.string().max(120).optional(),
+  employment_years: z
+    .number({ error: "Enter valid employment tenure in years." })
+    .min(0, "Employment years cannot be negative.")
+    .max(60, "Employment years must not exceed 60."),
+  declared_monthly_income: z
+    .number({ error: "Enter a valid declared monthly income in PKR." })
+    .int("Declared monthly income must be a whole PKR integer.")
+    .min(1_000, "Declared monthly income must be at least PKR 1,000.")
+    .max(50_000_000, "Declared monthly income must not exceed PKR 50,000,000."),
+});
+
 const ORDERED_FIELD_KEYS = [
   "full_name",
+  "client_reference",
+  "requested_loan_amount",
+  "loan_term_months",
   "employer_name",
   "designation",
   "employment_years",
   "declared_monthly_income",
-  "requested_loan_amount",
-  "loan_term_months",
-  "client_reference",
   ...MODEL_INPUT_SPECS.map((s) => `model_inputs.${s.key}`),
 ] as const;
+
+function parseNumericDigits(raw: string): string {
+  return raw.replace(/[^\d]/g, "");
+}
+
+function formatPkrInputDisplay(digits: string): string {
+  if (!digits) return "";
+  const num = Number(digits);
+  if (!Number.isFinite(num)) return digits;
+  return num.toLocaleString("en-PK");
+}
 
 export function NewApplicationView({ configOverride }: { configOverride?: PublicConfig } = {}) {
   const router = useRouter();
@@ -41,18 +108,20 @@ export function NewApplicationView({ configOverride }: { configOverride?: Public
   const { triggerWaking } = useServerStatus();
   const config = usePublicConfig(configOverride);
 
+  const [step, setStep] = useState(0);
+  const submittingRef = useRef(false);
   const [samples, setSamples] = useState<DemoSampleItem[]>([]);
   const [selectedSampleId, setSelectedSampleId] = useState("");
   const [showModelInputs, setShowModelInputs] = useState(false);
 
   const [fullName, setFullName] = useState("");
+  const [clientReference, setClientReference] = useState("");
+  const [requestedAmount, setRequestedAmount] = useState("");
+  const [loanTermMonths, setLoanTermMonths] = useState("");
   const [employerName, setEmployerName] = useState("");
   const [designation, setDesignation] = useState("");
   const [employmentYears, setEmploymentYears] = useState("");
   const [declaredIncome, setDeclaredIncome] = useState("");
-  const [requestedAmount, setRequestedAmount] = useState("");
-  const [loanTermMonths, setLoanTermMonths] = useState("");
-  const [clientReference, setClientReference] = useState("");
   const [modelInputStrings, setModelInputStrings] = useState<Record<string, string>>({});
 
   const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>({});
@@ -61,13 +130,31 @@ export function NewApplicationView({ configOverride }: { configOverride?: Public
   const [rateLimitSeconds, setRateLimitSeconds] = useState(0);
 
   const fieldRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   useRateLimitCountdown(rateLimitSeconds, setRateLimitSeconds);
 
+  const isDirty = Boolean(
+    fullName.trim() ||
+      employerName.trim() ||
+      requestedAmount.trim() ||
+      declaredIncome.trim() ||
+      clientReference.trim()
+  );
+
+  // In-memory unsaved-changes guard only (never writes PII to localStorage/sessionStorage)
   useEffect(() => {
-    if (!config.samples_enabled) {
-      return;
-    }
+    if (!isDirty || submitting) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [isDirty, submitting]);
+
+  useEffect(() => {
+    if (!config.samples_enabled) return;
     let active = true;
     fetch("/demo/samples.json", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : []))
@@ -76,9 +163,7 @@ export function NewApplicationView({ configOverride }: { configOverride?: Public
           setSamples(data as DemoSampleItem[]);
         }
       })
-      .catch(() => {
-        // Non-fatal: manual form entry still works cleanly without presets
-      });
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -89,453 +174,570 @@ export function NewApplicationView({ configOverride }: { configOverride?: Public
 
   const applySample = (sampleId: string) => {
     setSelectedSampleId(sampleId);
-    const match = samples.find((s) => s.sample_id === sampleId);
-    if (!match) return;
-
-    const f = match.form;
-    setFullName(f.full_name);
-    setEmployerName(f.employer_name);
-    setDesignation(f.designation ?? "");
-    setEmploymentYears(String(f.employment_years));
-    setDeclaredIncome(String(f.declared_monthly_income));
-    setRequestedAmount(String(f.requested_loan_amount));
-    setLoanTermMonths(String(f.loan_term_months));
-    setClientReference(`SAMPLE-${match.sample_id}`);
-
-    const miStrings: Record<string, string> = {};
-    for (const spec of MODEL_INPUT_SPECS) {
-      const val = f.model_inputs[spec.key];
-      if (val !== undefined && val !== null) {
-        miStrings[spec.key] = String(val);
-      }
-    }
-    setModelInputStrings(miStrings);
-    setShowModelInputs(true);
     setFieldErrors({});
     setSummaryError(null);
+    const sample = visibleSamples.find((s) => s.sample_id === sampleId);
+    if (!sample) return;
+
+    setFullName(sample.form.full_name);
+    setEmployerName(sample.form.employer_name);
+    setDesignation(sample.form.designation ?? "");
+    setEmploymentYears(String(sample.form.employment_years));
+    setDeclaredIncome(String(sample.form.declared_monthly_income));
+    setRequestedAmount(String(sample.form.requested_loan_amount));
+    setLoanTermMonths(String(sample.form.loan_term_months));
+    setClientReference(sample.sample_id);
+
+    const nextModelInputs: Record<string, string> = {};
+    for (const spec of MODEL_INPUT_SPECS) {
+      const val = sample.form.model_inputs[spec.key];
+      if (val !== undefined) nextModelInputs[spec.key] = String(val);
+    }
+    setModelInputStrings(nextModelInputs);
   };
 
   const focusFirstError = (errors: FieldErrorMap) => {
     for (const key of ORDERED_FIELD_KEYS) {
-      if (errors[key]) {
-        if (key.startsWith("model_inputs.")) {
-          setShowModelInputs(true);
-          window.setTimeout(() => {
-            fieldRefs.current[key]?.focus();
-          }, 0);
-        } else {
-          fieldRefs.current[key]?.focus();
-        }
+      if (errors[key] && fieldRefs.current[key]) {
+        fieldRefs.current[key]?.focus();
         return;
       }
     }
   };
 
-  const parseStrictNumeric = (
-    raw: string,
-    { required, integerOnly, label }: { required: boolean; integerOnly: boolean; label: string }
-  ): { ok: true; value: number | undefined } | { ok: false; message: string } => {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      return required ? { ok: false, message: `${label} is required.` } : { ok: true, value: undefined };
+  const buildFullPayload = () => {
+    const modelInputs: ModelInputsFormValues = {};
+    for (const spec of MODEL_INPUT_SPECS) {
+      const rawVal = (modelInputStrings[spec.key] ?? "").trim();
+      if (rawVal !== "") {
+        modelInputs[spec.key] = Number(rawVal);
+      }
     }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) {
-      return { ok: false, message: `${label} must be a valid finite number.` };
+    return {
+      full_name: fullName.trim(),
+      employer_name: employerName.trim(),
+      designation: designation.trim() || null,
+      employment_years: employmentYears.trim() === "" ? Number.NaN : Number(employmentYears.trim()),
+      declared_monthly_income:
+        declaredIncome.trim() === "" ? Number.NaN : Number(declaredIncome.trim()),
+      requested_loan_amount:
+        requestedAmount.trim() === "" ? Number.NaN : Number(requestedAmount.trim()),
+      loan_term_months: loanTermMonths.trim() === "" ? Number.NaN : Number(loanTermMonths.trim()),
+      client_reference: clientReference.trim() || null,
+      model_inputs: modelInputs,
+    };
+  };
+
+  const validateStep = (targetStep: number): boolean => {
+    setFieldErrors({});
+    setSummaryError(null);
+
+    if (targetStep === 0) {
+      const parsed = Step1Schema.safeParse({
+        full_name: fullName,
+        client_reference: clientReference || undefined,
+      });
+      if (!parsed.success) {
+        const errs: FieldErrorMap = {};
+        for (const issue of parsed.error.issues) {
+          const p = issue.path.join(".");
+          if (p && !errs[p]) errs[p] = issue.message;
+        }
+        setFieldErrors(errs);
+        focusFirstError(errs);
+        return false;
+      }
+      return true;
     }
-    if (integerOnly && !Number.isInteger(parsed)) {
-      return { ok: false, message: `${label} must be a whole integer.` };
+
+    if (targetStep === 1) {
+      const parsed = Step2Schema.safeParse({
+        requested_loan_amount:
+          requestedAmount.trim() === "" ? Number.NaN : Number(requestedAmount.trim()),
+        loan_term_months: loanTermMonths.trim() === "" ? Number.NaN : Number(loanTermMonths.trim()),
+      });
+      if (!parsed.success) {
+        const errs: FieldErrorMap = {};
+        for (const issue of parsed.error.issues) {
+          const p = issue.path.join(".");
+          if (p && !errs[p]) errs[p] = issue.message;
+        }
+        setFieldErrors(errs);
+        focusFirstError(errs);
+        return false;
+      }
+      return true;
     }
-    return { ok: true, value: parsed };
+
+    if (targetStep === 2) {
+      const step3Parsed = Step3Schema.safeParse({
+        employer_name: employerName,
+        designation: designation || undefined,
+        employment_years:
+          employmentYears.trim() === "" ? Number.NaN : Number(employmentYears.trim()),
+        declared_monthly_income:
+          declaredIncome.trim() === "" ? Number.NaN : Number(declaredIncome.trim()),
+      });
+      const fullParsed = ApplicationCreateSchema.safeParse(buildFullPayload());
+      const errs: FieldErrorMap = {};
+      if (!step3Parsed.success) {
+        for (const issue of step3Parsed.error.issues) {
+          const p = issue.path.join(".");
+          if (p && !errs[p]) errs[p] = issue.message;
+        }
+      }
+      if (!fullParsed.success) {
+        for (const issue of fullParsed.error.issues) {
+          const p = issue.path.join(".");
+          if (p.startsWith("model_inputs.") && !errs[p]) {
+            errs[p] = issue.message;
+          }
+        }
+      }
+      if (Object.keys(errs).length > 0) {
+        setFieldErrors(errs);
+        focusFirstError(errs);
+        return false;
+      }
+      return true;
+    }
+
+    return true;
+  };
+
+  const goToStep = (nextStep: number) => {
+    setStep(nextStep);
+    window.setTimeout(() => {
+      stepHeadingRef.current?.focus();
+    }, 0);
+  };
+
+  const handleNext = () => {
+    if (!validateStep(step)) return;
+    goToStep(Math.min(3, step + 1));
+  };
+
+  const handleBack = () => {
+    setFieldErrors({});
+    setSummaryError(null);
+    goToStep(Math.max(0, step - 1));
   };
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (submitting || rateLimitSeconds > 0) return;
+    if (submitting || submittingRef.current || rateLimitSeconds > 0) return;
 
-    const preErrors: FieldErrorMap = {};
-
-    const empRes = parseStrictNumeric(employmentYears, {
-      required: true,
-      integerOnly: false,
-      label: "Employment years",
-    });
-    if (!empRes.ok) preErrors.employment_years = empRes.message;
-
-    const incRes = parseStrictNumeric(declaredIncome, {
-      required: true,
-      integerOnly: true,
-      label: "Declared monthly income",
-    });
-    if (!incRes.ok) preErrors.declared_monthly_income = incRes.message;
-
-    const amtRes = parseStrictNumeric(requestedAmount, {
-      required: true,
-      integerOnly: true,
-      label: "Requested loan amount",
-    });
-    if (!amtRes.ok) preErrors.requested_loan_amount = amtRes.message;
-
-    const termRes = parseStrictNumeric(loanTermMonths, {
-      required: true,
-      integerOnly: true,
-      label: "Loan term",
-    });
-    if (!termRes.ok) preErrors.loan_term_months = termRes.message;
-
-    const parsedModelInputs: ModelInputsFormValues = {};
-    for (const spec of MODEL_INPUT_SPECS) {
-      const miRes = parseStrictNumeric(modelInputStrings[spec.key] ?? "", {
-        required: false,
-        integerOnly: spec.integerOnly,
-        label: spec.label,
-      });
-      if (!miRes.ok) {
-        preErrors[`model_inputs.${spec.key}`] = miRes.message;
-      } else if (miRes.value !== undefined) {
-        parsedModelInputs[spec.key] = miRes.value;
+    const payload = buildFullPayload();
+    const parsed = ApplicationCreateSchema.safeParse(payload);
+    if (!parsed.success) {
+      const errs: FieldErrorMap = {};
+      for (const issue of parsed.error.issues) {
+        const path = issue.path.join(".");
+        if (path && !errs[path]) errs[path] = issue.message;
       }
-    }
-
-    const candidatePayload = {
-      full_name: fullName,
-      employer_name: employerName,
-      designation: designation.trim() ? designation : null,
-      employment_years: empRes.ok ? (empRes.value ?? Number.NaN) : 0,
-      declared_monthly_income: incRes.ok ? (incRes.value ?? 0) : 1,
-      requested_loan_amount: amtRes.ok ? (amtRes.value ?? 0) : 1,
-      loan_term_months: termRes.ok ? (termRes.value ?? 0) : 1,
-      model_inputs: parsedModelInputs,
-      client_reference: clientReference.trim() ? clientReference : null,
-    };
-
-    const zodRes = ApplicationCreateSchema.safeParse(candidatePayload);
-    if (!zodRes.success) {
-      for (const issue of zodRes.error.issues) {
-        const key = issue.path.join(".");
-        if (key && !preErrors[key]) {
-          preErrors[key] = issue.message;
-        }
-      }
-    }
-
-    if (Object.keys(preErrors).length > 0 || !zodRes.success) {
-      setFieldErrors(preErrors);
+      setFieldErrors(errs);
       setSummaryError("Please fix the highlighted fields before submitting.");
-      focusFirstError(preErrors);
+      if (errs.full_name || errs.client_reference) goToStep(0);
+      else if (errs.requested_loan_amount || errs.loan_term_months) goToStep(1);
+      else goToStep(2);
       return;
     }
 
+    submittingRef.current = true;
+    setSubmitting(true);
     setFieldErrors({});
     setSummaryError(null);
-    setSubmitting(true);
 
     try {
       const res = await bffRequest("/api/bff/applications", {
         method: "POST",
-        body: zodRes.data,
+        body: parsed.data,
         schema: ApplicationDetailSchema,
         contextCode: "create_application",
         onServerWaking: triggerWaking,
       });
-      pushToast(`Created ${res.data.application_id}`, "success");
-      router.push(`/applications/${encodeURIComponent(res.data.application_id)}`);
+      pushToast(`Application ${res.data.application_id} created.`, "success");
+      router.push(`/applications/${res.data.application_id}`);
     } catch (err: unknown) {
       if (err instanceof BffClientError) {
         if (err.status === 429) {
           setRateLimitSeconds(err.retryAfterSeconds ?? 30);
-          return;
-        }
-        if (isServerUnavailableError(err)) {
+        } else if (err.status === 422 && Array.isArray(err.details)) {
+          const errs: FieldErrorMap = {};
+          for (const d of err.details) {
+            if (typeof d === "object" && d !== null) {
+              const rawField = String((d as { field?: unknown }).field ?? "");
+              const msg = String((d as { message?: unknown }).message ?? "Invalid value.");
+              const norm = rawField.replace(/^body\./, "");
+              if (norm && !errs[norm]) errs[norm] = msg;
+            }
+          }
+          setFieldErrors(errs);
+          setSummaryError(err.message);
+          if (errs.full_name || errs.client_reference) goToStep(0);
+          else if (errs.requested_loan_amount || errs.loan_term_months) goToStep(1);
+          else if (Object.keys(errs).length > 0) goToStep(2);
+        } else if (isServerUnavailableError(err)) {
           triggerWaking();
-          setSummaryError("Server is waking up. Please wait and retry submitting.");
-          return;
+          setSummaryError("The backend server is waking up. Please wait a moment and retry.");
+        } else {
+          setSummaryError(err.message);
         }
-        if (err.status === 422 && Array.isArray(err.details)) {
-          const mapped: FieldErrorMap = {};
-          for (const item of err.details) {
-            if (!item || typeof item !== "object") continue;
-            const rec = item as Record<string, unknown>;
-            let rawField = typeof rec.field === "string" ? rec.field : "";
-            if (!rawField && Array.isArray(rec.loc)) {
-              rawField = rec.loc.map(String).join(".");
-            }
-            const cleanField = rawField.replace(/^body\./, "");
-            const msg = typeof rec.message === "string" ? rec.message : typeof rec.msg === "string" ? rec.msg : "Invalid value.";
-            if (cleanField) {
-              mapped[cleanField] = msg;
-            }
-          }
-          if (Object.keys(mapped).length > 0) {
-            setFieldErrors(mapped);
-            setSummaryError("Please correct the fields rejected by validation.");
-            focusFirstError(mapped);
-            return;
-          }
-        }
-        setSummaryError(err.message);
       } else {
-        setSummaryError("Failed to create application. Please try again.");
+        setSummaryError("Unable to create application right now.");
       }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
-  return (
-    <div className="mx-auto max-w-4xl space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">New application</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            {config.samples_enabled
-              ? "Enter applicant details or load one of the 6 curated fictional demo samples."
-              : "Enter applicant and loan details for underwriting."}
-          </p>
-        </div>
-        <Link
-          href="/applications"
-          className="inline-flex min-h-10 items-center rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50"
-        >
-          Back to list
-        </Link>
-      </div>
+  const optionalInputsSupplied = MODEL_INPUT_SPECS.filter(
+    (s) => (modelInputStrings[s.key] ?? "").trim() !== ""
+  ).length;
+  const totalCoverageEstimate = 4 + optionalInputsSupplied;
 
-      {/* Fictional sample preset selector + matching slip download (demo mode only) */}
+  return (
+    <div className="mx-auto max-w-3xl space-y-6">
+      <Breadcrumbs
+        items={[
+          { label: "Applications", href: "/applications" },
+          { label: "New application" },
+        ]}
+      />
+      <PageHeader
+        title="New Loan Application"
+        subtitle="Enter applicant and loan details for underwriting."
+      />
+
+      <Stepper
+        steps={STEP_DEFS.map((s, idx) => ({
+          id: s.id,
+          label: s.label,
+          status: idx < step ? "done" : idx === step ? "current" : "upcoming",
+        }))}
+      />
+
+      {rateLimitSeconds > 0 && (
+        <RateLimitCountdown
+          secondsRemaining={rateLimitSeconds}
+          message="Creation rate limit reached. Please wait before submitting."
+        />
+      )}
+
       {config.samples_enabled && (
-      <Card
-        title="Fictional Demo Presets"
-        description="Optional shortcut to populate synthetic applicant values and download the paired PDF salary slip."
-      >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-          <div className="flex-1">
+        <Card
+          title="Demo Sample Loader"
+          description="Populate all 4 wizard steps with a fictional applicant matching demo/slips/."
+        >
+          <div className="space-y-3">
             <Select
               label="Load a fictional sample"
               value={selectedSampleId}
               onChange={(e) => applySample(e.target.value)}
               options={[
-                { value: "", label: "Select a fictional demo sample..." },
+                { value: "", label: "Select a fictional demo applicant..." },
                 ...visibleSamples.map((s) => ({
                   value: s.sample_id,
-                  label: `${s.sample_id} — ${s.scenario} (${s.form.full_name})`,
+                  label: `${s.sample_id} — ${s.form.full_name} (${s.slip_filename})`,
                 })),
               ]}
             />
-          </div>
-          {selectedSample && (
-            <a
-              href={selectedSample.slip_path}
-              download={selectedSample.slip_filename}
-              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md border border-blue-300 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-900 hover:bg-blue-100"
-            >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              <span>Download {selectedSample.slip_filename}</span>
-            </a>
-          )}
-        </div>
-      </Card>
-      )}
-
-      <Card title="Applicant & Loan Details">
-        <form onSubmit={handleSubmit} noValidate className="space-y-6">
-          {rateLimitSeconds > 0 && <RateLimitCountdown secondsRemaining={rateLimitSeconds} />}
-
-          {summaryError && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-md border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-900"
-            >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
-              <span>{summaryError}</span>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Input
-              ref={(el) => {
-                fieldRefs.current.full_name = el;
-              }}
-              label="Full name"
-              name="full_name"
-              required
-              maxLength={120}
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              error={fieldErrors.full_name}
-              hint="1–120 characters"
-            />
-
-            <Input
-              ref={(el) => {
-                fieldRefs.current.employer_name = el;
-              }}
-              label="Employer name"
-              name="employer_name"
-              required
-              maxLength={120}
-              value={employerName}
-              onChange={(e) => setEmployerName(e.target.value)}
-              error={fieldErrors.employer_name}
-              hint="1–120 characters"
-            />
-
-            <Input
-              ref={(el) => {
-                fieldRefs.current.designation = el;
-              }}
-              label="Designation (optional)"
-              name="designation"
-              maxLength={120}
-              value={designation}
-              onChange={(e) => setDesignation(e.target.value)}
-              error={fieldErrors.designation}
-            />
-
-            <Input
-              ref={(el) => {
-                fieldRefs.current.employment_years = el;
-              }}
-              label="Employment years"
-              name="employment_years"
-              type="number"
-              step="0.1"
-              min={0}
-              max={60}
-              required
-              value={employmentYears}
-              onChange={(e) => setEmploymentYears(e.target.value)}
-              error={fieldErrors.employment_years}
-              hint="0 to 60 years"
-            />
-
-            <Input
-              ref={(el) => {
-                fieldRefs.current.declared_monthly_income = el;
-              }}
-              label="Declared monthly income (PKR)"
-              name="declared_monthly_income"
-              type="number"
-              step="1"
-              min={1}
-              max={1000000000}
-              required
-              value={declaredIncome}
-              onChange={(e) => setDeclaredIncome(e.target.value)}
-              error={fieldErrors.declared_monthly_income}
-              hint="Whole PKR integer (1..1,000,000,000)"
-            />
-
-            <Input
-              ref={(el) => {
-                fieldRefs.current.requested_loan_amount = el;
-              }}
-              label="Requested loan amount (PKR)"
-              name="requested_loan_amount"
-              type="number"
-              step="1"
-              min={1}
-              max={1000000000}
-              required
-              value={requestedAmount}
-              onChange={(e) => setRequestedAmount(e.target.value)}
-              error={fieldErrors.requested_loan_amount}
-              hint="Whole PKR integer (1..1,000,000,000)"
-            />
-
-            <Input
-              ref={(el) => {
-                fieldRefs.current.loan_term_months = el;
-              }}
-              label="Loan term (months)"
-              name="loan_term_months"
-              type="number"
-              step="1"
-              min={1}
-              max={600}
-              required
-              value={loanTermMonths}
-              onChange={(e) => setLoanTermMonths(e.target.value)}
-              error={fieldErrors.loan_term_months}
-              hint="1 to 600 months"
-            />
-
-            <Input
-              ref={(el) => {
-                fieldRefs.current.client_reference = el;
-              }}
-              label="Client reference (optional)"
-              name="client_reference"
-              maxLength={64}
-              value={clientReference}
-              onChange={(e) => setClientReference(e.target.value)}
-              error={fieldErrors.client_reference}
-              hint="Up to 64 characters"
-            />
-          </div>
-
-          <div className="rounded-md border border-slate-200 bg-slate-50 p-4">
-            <button
-              type="button"
-              aria-expanded={showModelInputs}
-              aria-controls="model-inputs-section"
-              onClick={() => setShowModelInputs((prev) => !prev)}
-              className="flex w-full items-center justify-between text-left text-sm font-semibold text-slate-900 cursor-pointer"
-            >
-              <span>{config.demo_mode ? "Model inputs (demo)" : "Model inputs"}</span>
-              {showModelInputs ? (
-                <ChevronDown className="h-4 w-4 text-slate-600" aria-hidden="true" />
-              ) : (
-                <ChevronRight className="h-4 w-4 text-slate-600" aria-hidden="true" />
-              )}
-            </button>
-
-            {showModelInputs && (
-              <div
-                id="model-inputs-section"
-                className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2"
-              >
-                {MODEL_INPUT_SPECS.map((spec) => {
-                  const errKey = `model_inputs.${spec.key}`;
-                  return (
-                    <Input
-                      key={spec.key}
-                      ref={(el) => {
-                        fieldRefs.current[errKey] = el;
-                      }}
-                      label={spec.label}
-                      name={errKey}
-                      type="number"
-                      step={spec.step}
-                      min={spec.min}
-                      max={spec.max}
-                      value={modelInputStrings[spec.key] ?? ""}
-                      onChange={(e) =>
-                        setModelInputStrings((prev) => ({
-                          ...prev,
-                          [spec.key]: e.target.value,
-                        }))
-                      }
-                      hint={spec.hint}
-                      error={fieldErrors[errKey]}
-                    />
-                  );
-                })}
+            {selectedSample && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--info-border)] bg-[var(--info-bg)] px-3 py-2 text-xs text-[var(--info-fg)]">
+                <span>
+                  Loaded sample <strong>{selectedSample.sample_id}</strong>. Matching salary slip:{" "}
+                  <code>{selectedSample.slip_filename}</code>
+                </span>
+                <a
+                  href={`/demo/slips/${selectedSample.slip_filename}`}
+                  download={selectedSample.slip_filename}
+                  className="inline-flex items-center gap-1 font-medium underline"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Download {selectedSample.slip_filename}</span>
+                </a>
               </div>
             )}
           </div>
+        </Card>
+      )}
 
-          <div className="flex flex-wrap items-center justify-end gap-3">
-            <Button
-              type="submit"
-              loading={submitting}
-              loadingLabel="Creating application..."
-              disabled={rateLimitSeconds > 0}
+      <form onSubmit={(e) => void handleSubmit(e)} noValidate>
+        <Card>
+          <div className="space-y-5">
+            <h2
+              ref={stepHeadingRef}
+              tabIndex={-1}
+              className="text-lg font-semibold text-primary focus:outline-none"
             >
-              Create application
-            </Button>
+              Step {step + 1} of 4: {STEP_DEFS[step]!.label}
+            </h2>
+
+            {summaryError && <Alert tone="danger">{summaryError}</Alert>}
+
+            {step === 0 && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Input
+                  ref={(el) => {
+                    fieldRefs.current.full_name = el;
+                  }}
+                  label="Full name"
+                  name="full_name"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  error={fieldErrors.full_name}
+                  placeholder="e.g., Amina Khan"
+                />
+                <Input
+                  ref={(el) => {
+                    fieldRefs.current.client_reference = el;
+                  }}
+                  label="Client reference (optional)"
+                  name="client_reference"
+                  value={clientReference}
+                  onChange={(e) => setClientReference(e.target.value)}
+                  error={fieldErrors.client_reference}
+                  hint="Internal CRM or branch tracking ID"
+                  placeholder="e.g., REF-2026-001"
+                />
+              </div>
+            )}
+
+            {step === 1 && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Input
+                  ref={(el) => {
+                    fieldRefs.current.requested_loan_amount = el;
+                  }}
+                  label="Requested loan amount (PKR)"
+                  name="requested_loan_amount"
+                  inputMode="numeric"
+                  required
+                  value={formatPkrInputDisplay(requestedAmount)}
+                  onChange={(e) => setRequestedAmount(parseNumericDigits(e.target.value))}
+                  error={fieldErrors.requested_loan_amount}
+                  hint="Whole PKR amount between 10,000 and 50,000,000"
+                  placeholder="300,000"
+                />
+                <Input
+                  ref={(el) => {
+                    fieldRefs.current.loan_term_months = el;
+                  }}
+                  label="Loan term (months)"
+                  name="loan_term_months"
+                  type="number"
+                  min={3}
+                  max={120}
+                  step="1"
+                  required
+                  value={loanTermMonths}
+                  onChange={(e) => setLoanTermMonths(e.target.value)}
+                  error={fieldErrors.loan_term_months}
+                  hint="Repayment duration between 3 and 120 months"
+                  placeholder="12"
+                />
+              </div>
+            )}
+
+            {step === 2 && (
+              <div className="space-y-5">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Input
+                    ref={(el) => {
+                      fieldRefs.current.employer_name = el;
+                    }}
+                    label="Employer name"
+                    name="employer_name"
+                    required
+                    value={employerName}
+                    onChange={(e) => setEmployerName(e.target.value)}
+                    error={fieldErrors.employer_name}
+                    placeholder="e.g., Northwind Engineering"
+                  />
+                  <Input
+                    ref={(el) => {
+                      fieldRefs.current.designation = el;
+                    }}
+                    label="Designation (optional)"
+                    name="designation"
+                    value={designation}
+                    onChange={(e) => setDesignation(e.target.value)}
+                    error={fieldErrors.designation}
+                    placeholder="e.g., Software Engineer"
+                  />
+                  <Input
+                    ref={(el) => {
+                      fieldRefs.current.employment_years = el;
+                    }}
+                    label="Employment years"
+                    name="employment_years"
+                    type="number"
+                    min={0}
+                    max={60}
+                    step="0.1"
+                    required
+                    value={employmentYears}
+                    onChange={(e) => setEmploymentYears(e.target.value)}
+                    error={fieldErrors.employment_years}
+                    hint="Years with current employer (0–60)"
+                    placeholder="3.5"
+                  />
+                  <Input
+                    ref={(el) => {
+                      fieldRefs.current.declared_monthly_income = el;
+                    }}
+                    label="Declared monthly income (PKR)"
+                    name="declared_monthly_income"
+                    inputMode="numeric"
+                    required
+                    value={formatPkrInputDisplay(declaredIncome)}
+                    onChange={(e) => setDeclaredIncome(parseNumericDigits(e.target.value))}
+                    error={fieldErrors.declared_monthly_income}
+                    hint="Net monthly salary in PKR"
+                    placeholder="120,000"
+                  />
+                </div>
+
+                <div className="rounded-lg border border-border bg-subtle/40 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowModelInputs((v) => !v)}
+                      aria-expanded={showModelInputs}
+                      className="inline-flex items-center gap-2 text-sm font-medium text-primary hover:text-accent cursor-pointer"
+                    >
+                      <ChevronRight
+                        className={`h-4 w-4 transition-transform duration-150 ${showModelInputs ? "rotate-90" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span>Optional credit-bureau &amp; model inputs</span>
+                    </button>
+                    <Badge
+                      tone="info"
+                      icon={<Sparkles className="h-3 w-3" aria-hidden="true" />}
+                    >
+                      {totalCoverageEstimate} of 205 inputs
+                    </Badge>
+                  </div>
+
+                  {showModelInputs && (
+                    <div className="grid gap-4 pt-2 sm:grid-cols-2">
+                      {MODEL_INPUT_SPECS.map((spec) => (
+                        <div key={spec.key} className="space-y-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-medium text-secondary">
+                              {spec.label}
+                            </span>
+                            <Tooltip content={`Model feature key: ${spec.key}`}>
+                              <button
+                                type="button"
+                                aria-label={`Feature name for ${spec.label}`}
+                                className="text-muted hover:text-primary cursor-help"
+                              >
+                                <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </Tooltip>
+                          </div>
+                          <Input
+                            ref={(el) => {
+                              fieldRefs.current[`model_inputs.${spec.key}`] = el;
+                            }}
+                            label={spec.key}
+                            name={`model_inputs.${spec.key}`}
+                            type="number"
+                            min={spec.min}
+                            max={spec.max}
+                            step={spec.integerOnly ? "1" : "any"}
+                            hint={spec.hint}
+                            value={modelInputStrings[spec.key] ?? ""}
+                            onChange={(e) =>
+                              setModelInputStrings((prev) => ({
+                                ...prev,
+                                [spec.key]: e.target.value,
+                              }))
+                            }
+                            error={fieldErrors[`model_inputs.${spec.key}`]}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {step === 3 && (
+              <div className="space-y-4">
+                <p className="text-sm text-muted">
+                  Review all borrower and loan details below before creating the application record.
+                </p>
+                <dl className="grid gap-4 rounded-xl border border-border bg-subtle/40 p-4 sm:grid-cols-2">
+                  <KeyValue label="Applicant name" value={fullName || "—"} />
+                  <KeyValue label="Client reference" value={clientReference || "—"} mono />
+                  <KeyValue
+                    label="Requested loan amount"
+                    value={requestedAmount ? formatPkr(Number(requestedAmount)) : "—"}
+                    mono
+                  />
+                  <KeyValue
+                    label="Loan term"
+                    value={loanTermMonths ? `${loanTermMonths} months` : "—"}
+                    mono
+                  />
+                  <KeyValue label="Employer" value={employerName || "—"} />
+                  <KeyValue label="Designation" value={designation || "—"} />
+                  <KeyValue
+                    label="Employment tenure"
+                    value={employmentYears ? `${employmentYears} years` : "—"}
+                    mono
+                  />
+                  <KeyValue
+                    label="Declared monthly income"
+                    value={declaredIncome ? formatPkr(Number(declaredIncome)) : "—"}
+                    mono
+                  />
+                </dl>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+              <div className="flex items-center gap-2">
+                {step > 0 ? (
+                  <Button type="button" variant="secondary" onClick={handleBack} disabled={submitting}>
+                    <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                    <span>Back</span>
+                  </Button>
+                ) : (
+                  <Link
+                    href="/applications"
+                    className="inline-flex min-h-10 items-center rounded-md border border-border-strong bg-surface px-4 py-2 text-sm font-medium text-primary hover:bg-subtle"
+                  >
+                    Cancel
+                  </Link>
+                )}
+              </div>
+
+              {step < 3 ? (
+                <Button type="button" onClick={handleNext}>
+                  <span>Continue</span>
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              ) : (
+                <Button
+                  type="submit"
+                  loading={submitting}
+                  loadingLabel="Creating..."
+                  disabled={rateLimitSeconds > 0}
+                >
+                  Create application
+                </Button>
+              )}
+            </div>
           </div>
-        </form>
-      </Card>
+        </Card>
+      </form>
     </div>
   );
 }

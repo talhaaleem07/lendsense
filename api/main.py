@@ -13,12 +13,12 @@ from pathlib import Path
 import re
 import secrets
 import threading
-from typing import Any
+from typing import Any, Literal
 import uuid
 
 from fastapi import Depends, FastAPI, File, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from langgraph.types import Command
 from pypdf import PdfReader
 
@@ -1799,6 +1799,10 @@ def create_app(
     )
     async def list_applications(
         status: ApplicationStatus | None = Query(default=None),
+        my_queue: bool = Query(default=False),
+        q: str | None = Query(default=None, max_length=100),
+        zone: Literal["low", "medium", "high", "unavailable"] | None = Query(default=None),
+        sort: Literal["updated", "amount"] = Query(default="updated"),
         limit: int = Query(default=20, ge=1, le=100),
         offset: int = Query(default=0, ge=0),
         current: AuthenticatedOfficer = Depends(require_underwriter),
@@ -1810,8 +1814,19 @@ def create_app(
             if (svc.settings.visibility_scope == "own_and_assigned" and current.role == "officer")
             else None
         )
+        queue_statuses: tuple[str, ...] | None = None
+        if my_queue:
+            queue_statuses = (
+                ("awaiting_second_review", "escalated")
+                if current.role == "senior_officer"
+                else ("pending_review",)
+            )
         rows, total = repo.list_applications_enriched(
             status=status,
+            statuses=queue_statuses,
+            q=q,
+            zone=zone,
+            sort=sort,
             limit=limit,
             offset=offset,
             visible_to_officer_id=visible_to,
@@ -1976,6 +1991,65 @@ def create_app(
         meta = _doc_to_schema(saved)
         assert meta is not None
         return meta
+
+    @app_instance.get(
+        "/applications/{application_id}/documents/{version}/file",
+        tags=["Documents"],
+        responses={200: {"content": {"application/pdf": {}}}},
+    )
+    async def get_document_file(
+        application_id: str,
+        version: int,
+        current: AuthenticatedOfficer = Depends(require_underwriter),
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> StreamingResponse:
+        app_rec = repo.get_application(application_id)
+        if app_rec is None:
+            raise NotFoundError(f"Application {application_id!r} not found.")
+        _authorize_app_access(app_rec, current, svc.settings)
+
+        doc = repo.get_document_by_version(application_id, version)
+        if doc is None:
+            raise NotFoundError(f"Document version {version} for {application_id!r} not found.")
+        if doc.content_purged_at is not None:
+            raise InvalidStateError(
+                "Document bytes have been purged per retention policy.",
+                details={"reason": "document_content_purged"},
+            )
+
+        plaintext = svc.keyring.decrypt(
+            doc.content,
+            key_id=doc.enc_key_id,
+            nonce=doc.enc_nonce,
+            tag=doc.enc_tag,
+        )
+        repo.append_audit_event(
+            actor=current.officer_id,
+            action="document_viewed",
+            entity="application",
+            entity_id=application_id,
+            request_id=get_current_request_id(),
+            payload={
+                "document_id": doc.document_id,
+                "version": doc.version,
+                "sha256": doc.sha256,
+            },
+            ts=svc.now_dt(),
+        )
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", doc.original_filename or f"slip_v{doc.version}.pdf")
+        if not safe_name.lower().endswith(".pdf"):
+            safe_name = f"{safe_name}.pdf"
+        return StreamingResponse(
+            io.BytesIO(plaintext),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{safe_name}"',
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app_instance.post(
         "/applications/{application_id}/score",
