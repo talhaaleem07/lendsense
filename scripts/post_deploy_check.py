@@ -127,7 +127,10 @@ def run_post_deploy_check(
             records.append(StepRecord("API GET /health", r_health.status_code, lat_s * 1000.0, f"{cold_label}, status={hjson.get('status')}"))
 
             r_direct = client.get(f"{api_base}/applications")
-            assert r_direct.status_code in (401, 403), f"Direct API without gateway key -> {r_direct.status_code}"
+            assert r_direct.status_code == 403, f"Direct API without gateway key -> {r_direct.status_code}"
+            assert r_direct.json().get("error", {}).get("code") == "gateway_required", (
+                f"Expected gateway_required code, got {r_direct.text[:200]}"
+            )
             records.append(StepRecord("API direct /applications (no gateway key)", r_direct.status_code, 0.0, "gateway_required enforced"))
 
             for doc_path in ("/docs", "/openapi.json"):

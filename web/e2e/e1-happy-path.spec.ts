@@ -59,11 +59,11 @@ test("E1 happy path: clean applicant approved by an officer", async ({ page }) =
   await expect(page.getByText(appId).first()).toBeVisible();
   await shot(page, "02_list.png");
   await page.setViewportSize({ width: 390, height: 844 });
-  await shot(page, "13_mobile_list.png", { fullPage: true });
+  await shot(page, "14_mobile_list.png", { fullPage: false });
   await page.goto(`/applications/${appId}`);
   await openTab(page, "Review");
   await expect(page.getByText("The risk number comes only from the credit model")).toBeVisible({ timeout: 30_000 });
-  await shot(page, "14_mobile_review.png", { fullPage: true });
+  await shot(page, "15_mobile_review.png", { fullPage: false });
   await page.setViewportSize({ width: 1440, height: 900 });
 
   await logout(page);

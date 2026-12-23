@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "node scripts/e2e.mjs",
+    "shots": "node scripts/e2e.mjs e2e/readme-shots.spec.ts",
     "gen:api": "openapi-typescript ../reports/openapi.json -o src/lib/api-types.generated.ts"
   },
   "dependencies": {

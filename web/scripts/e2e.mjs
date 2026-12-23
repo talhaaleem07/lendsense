@@ -42,9 +42,15 @@ const venvPython =
     : join(repoRoot, ".venv", "bin", "python");
 const python = existsSync(venvPython) ? venvPython : "python";
 
+const extraArgs = process.argv.slice(2).join(" ").trim();
+const env = { ...process.env, E2E_BROWSER_CHANNEL: channel };
+if (extraArgs) {
+  env.E2E_PLAYWRIGHT_ARGS = extraArgs;
+}
+
 const result = spawnSync(python, [join(webRoot, "scripts", "e2e_stack.py")], {
   cwd: repoRoot,
-  env: { ...process.env, E2E_BROWSER_CHANNEL: channel },
+  env,
   stdio: "inherit",
 });
 process.exit(result.status ?? 1);

@@ -254,3 +254,12 @@ All models are evaluated using identical 5-fold stratified cross-validation (`mo
 - **Gateway Key, Client IP & Daily Cap:** Added `REQUIRE_GATEWAY_KEY` / `X-Gateway-Key` (`403 gateway_required`), anti-spoofing `X-Client-IP` propagation in the Next.js BFF, `ServerWaking` `150 s` cold-start window, `002_monitoring.sql` (`daily_usage` + `drift_observations`), and atomic `DAILY_SCORE_LIMIT` (`429 daily_quota_reached`).
 - **Operational Monitoring & PSI Drift:** Added per-process latency ring buffer (`GET /admin/metrics`), offline training drift reference (`src/make_drift_reference.py` -> `models/drift_reference.json`, `n_rows = 261,384`, `16` distributions), `GET /admin/drift` (`R-11.1` thresholds), `AdminAuditView` monitoring tables, and `reports/drift_demo.md` (`100` demo applicants: `17` low / `65` medium / `18` high, `score_psi = 4.7551` `alert`).
 - **Deployment Configs & Runbook:** Added `render.yaml` (Singapore Docker free tier), `web/vercel.json` (`sin1`, `maxDuration: 60`), `.github/workflows/keepwarm.yml`, `scripts/post_deploy_check.py`, `reports/monitoring_design.md`, and `reports/deploy_runbook.md`. Live Render/Vercel/Neon deployment latencies are not yet measured (post-deploy placeholders remain until deployed).
+
+---
+
+## Day 25 — Pre-Public Audit, Single Source of Truth, Portfolio Docs & Cropped Screenshots
+
+- **Pre-Public Safety Audit (`reports/pre_public_audit.md`, `LICENSE`, `SECURITY.md`):** Scanned all `37` commits for secret patterns (`0` real credentials), forbidden paths (`0` dataset/weight/env commits), and blobs `> 5 MB` (`0`); verdict **GO**.
+- **Single Source of Truth & Verification (`src/make_results_summary.py`, `reports/results_summary.{json,md}`, `tests/test_readme_claims.py`):** Generated `46` verified/source-linked metrics (`40` VERIFIED, `6` NOT-IN-LEDGER, `0` MISSING) and automated README claim/link/disclaimer verification.
+- **Documentation & Career Materials:** Moved verbatim Progress Log to `reports/progress_log.md`, rewrote `README.md`, and authored `reports/model_card.md`, `reports/architecture.md`, `reports/claims_ledger_final.md`, `reports/video_script.md`, `reports/cv_bullets.md`, and `reports/interview_notes.md`.
+- **Cropped UI Gallery (`web/e2e/readme-shots.spec.ts`, `npm run shots`):** Captured `15` unique, cropped screenshots (`<= 900 px` height, `4.5–106.5 KB`) in `reports/ui/` with `reports/ui/README.md` on a temporary Neon schema (`smoke_bb50f080d155`, dropped cleanly).
