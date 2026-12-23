@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { server } from "@/test/setup";
 import { clearRuleCache } from "@/components/RuleDetailDialog";
@@ -289,17 +290,19 @@ describe("ReviewTabPanel & DecisionPanel", () => {
     expect(ruleFetchCount).toBe(1);
 
     // Focus moves inside modal & Tab stays inside modal
+    const user = userEvent.setup();
     await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
     const closeIconBtn = within(dialog).getByRole("button", { name: "Close dialog" });
     const closeBottomBtn = within(dialog).getByRole("button", { name: "Close" });
     closeBottomBtn.focus();
-    fireEvent.keyDown(window, { key: "Tab" });
+    await user.tab();
+    expect(dialog.contains(document.activeElement)).toBe(true);
     expect(document.activeElement).toBe(closeIconBtn);
 
     // Escape closes & restores focus back to trigger rule button
-    fireEvent.keyDown(window, { key: "Escape" });
+    await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(document.activeElement).toBe(ruleBtn);
+    await waitFor(() => expect(document.activeElement).toBe(ruleBtn));
 
     // Second open uses in-memory cache (still only 1 HTTP fetch)
     fireEvent.click(ruleBtn);

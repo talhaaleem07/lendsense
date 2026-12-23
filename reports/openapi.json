@@ -6391,6 +6391,17 @@
             "type": "integer",
             "title": "Document Retention Days",
             "default": 0
+          },
+          "demo_hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demo Hint"
           }
         },
         "additionalProperties": false,

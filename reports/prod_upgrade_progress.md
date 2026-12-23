@@ -26,7 +26,12 @@ Last updated: 2026-12-23
   - Admin endpoints (`/admin/users`, `resend-invite`, `deactivate`, `reactivate`, `role`) with last-admin & self-deactivation guards
   - Public token endpoints (`/auth/accept-invite`, `/auth/forgot-password` enumeration-safe + IP/email rate limits, `/auth/reset-password`)
   - Web UI: `/admin/users`, `/accept-invite`, `/reset-password`, `LoginView` `"Forgot password?"`, BFF allow-list & `proxy.ts`
-- **P4–P6 — Web UI Overhaul, Admin Users & Screenshots**: **MISSING**
+- **P4 — Design System, App Shell & Sign-in**: **DONE** (48 web vitest passed across 13 files; `eslint .` 0 errors; `tsc --noEmit` 0 errors; `next build` succeeded; `npm audit` 0 vulnerabilities; Edge screenshots in `reports/ui_redesign/`)
+  - Allowed packages pinned (`@radix-ui/react-dialog`, `@radix-ui/react-dropdown-menu`, `@radix-ui/react-tabs`, `@radix-ui/react-popover`, `@radix-ui/react-tooltip`, `@radix-ui/react-visually-hidden`, `class-variance-authority`, `tailwind-merge`)
+  - Design brief (`reports/ui_redesign_brief.md`), component catalogue (`reports/ui_components.md`), CSS tokens (light + `prefers-color-scheme: dark`), `Inter` via `next/font/google`
+  - `AppShell` mobile drawer (`<768px` Radix Dialog), user menu (`DropdownMenu`), `/config` `Demo`/`Production` badge, restyled `error.tsx` & `not-found.tsx`
+  - Split `/login` layout, `PasswordInput` Caps Lock hint, shared `PasswordPolicyChecklist` + strength meter on `/account/password`, `/accept-invite`, `/reset-password`
+- **P5–P6 — Web UI Overhaul (Remaining Views) & Screenshots**: **MISSING**
 
 ## Exact Next Step
-Run P4–P6 (Web UI overhaul and README screenshots).
+Run P5–P6 (remaining UI view overhaul and README screenshots).

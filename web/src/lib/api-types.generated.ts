@@ -1206,6 +1206,8 @@ export interface components {
              * @default 0
              */
             document_retention_days: number;
+            /** Demo Hint */
+            demo_hint?: string | null;
         };
         /**
          * ResetPasswordRequest

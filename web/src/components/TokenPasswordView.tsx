@@ -2,35 +2,15 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2 } from "lucide-react";
 import { BffClientError, bffRequest } from "@/lib/client-api";
-import {
-  PASSWORD_MAX_LENGTH,
-  PASSWORD_MIN_LENGTH,
-  PASSWORD_SPECIAL_CHARS,
-  evaluatePasswordPolicy,
-  isPasswordPolicySatisfied,
-  mapPasswordPolicyErrorCode,
-} from "@/lib/password-policy";
+import { isPasswordPolicySatisfied, mapPasswordPolicyErrorCode } from "@/lib/password-policy";
 import { MessageResponseSchema } from "@/lib/schemas";
+import { PasswordPolicyChecklist } from "@/components/PasswordPolicyChecklist";
+import { BrandWordmark } from "@/components/ui/BrandMark";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/DataDisplay";
-import { Input } from "@/components/ui/FormControls";
-
-function mapServerError(code: string, message: string): string {
-  switch (code) {
-    case "too_short":
-    case "too_long":
-    case "missing_uppercase":
-    case "missing_special":
-    case "common_password":
-      return message;
-    case "rate_limited":
-      return "Too many attempts. Please wait a moment and try again.";
-    default:
-      return message || "Unable to complete request. The link may be invalid or expired.";
-  }
-}
+import { PasswordInput } from "@/components/ui/FormControls";
+import { Alert } from "@/components/ui/Interactive";
 
 export function TokenPasswordView({
   mode,
@@ -39,7 +19,7 @@ export function TokenPasswordView({
   mode: "invite" | "reset";
   initialToken?: string;
 }) {
-  const [token, setToken] = useState(() => {
+  const [token] = useState(() => {
     if (initialToken) return initialToken;
     if (typeof window === "undefined") return "";
     return new URLSearchParams(window.location.search).get("token") ?? "";
@@ -58,7 +38,6 @@ export function TokenPasswordView({
     }
   }, []);
 
-  const policyCheck = evaluatePasswordPolicy(newPassword);
   const policyValid = isPasswordPolicySatisfied(newPassword);
   const passwordsMatch = newPassword.length > 0 && newPassword === confirmPassword;
   const canSubmit =
@@ -98,7 +77,11 @@ export function TokenPasswordView({
       setConfirmPassword("");
     } catch (err) {
       if (err instanceof BffClientError) {
-        setError(mapPasswordPolicyErrorCode(err.code, mapServerError(err.code, err.message)));
+        if (err.code === "rate_limited") {
+          setError("Too many attempts. Please wait a moment and try again.");
+        } else {
+          setError(mapPasswordPolicyErrorCode(err.code, err.message));
+        }
       } else {
         setError("Network error while submitting request.");
       }
@@ -108,11 +91,14 @@ export function TokenPasswordView({
   };
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-4 py-8">
-      <div className="mb-6 text-center">
-        <p className="text-xs font-semibold uppercase tracking-wide text-blue-800">LendSense</p>
-        <h1 className="mt-1 text-2xl font-bold text-slate-900">{title}</h1>
-        <p className="mt-1 text-sm text-slate-600">
+    <main
+      id="main-content"
+      className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-4 py-8"
+    >
+      <div className="mb-6 flex flex-col items-center text-center">
+        <BrandWordmark subtitle="Officer Portal" />
+        <h1 className="mt-4 text-2xl font-semibold tracking-tight text-primary">{title}</h1>
+        <p className="mt-1 text-sm text-muted">
           {isInvite
             ? "Choose a password to activate your staff account."
             : "Choose a new password for your staff account."}
@@ -122,42 +108,28 @@ export function TokenPasswordView({
       <Card>
         {successMsg ? (
           <div className="space-y-4">
-            <div
-              role="status"
-              className="flex items-start gap-2 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-950"
-            >
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
-              <span>{successMsg}</span>
-            </div>
+            <Alert tone="success">{successMsg}</Alert>
             <Link
               href="/login"
-              className="inline-flex min-h-10 w-full items-center justify-center rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800"
+              className="inline-flex min-h-10 w-full items-center justify-center rounded-md bg-accent px-4 py-2 text-sm font-medium text-accent-fg hover:bg-accent-hover"
             >
               Proceed to sign in
             </Link>
           </div>
         ) : (
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4" noValidate>
-            {error && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-sm text-rose-900"
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
-                <span>{error}</span>
-              </div>
-            )}
+            {error && <Alert tone="danger">{error}</Alert>}
 
             {!token && (
-              <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
-                No token detected in the link. Open the full link from your invitation or reset email.
-              </p>
+              <Alert tone="warning">
+                No token detected in the link. Open the full link from your invitation or reset
+                email.
+              </Alert>
             )}
 
-            <Input
+            <PasswordInput
               label="New password"
               name="new_password"
-              type="password"
               autoComplete="new-password"
               required
               value={newPassword}
@@ -165,44 +137,11 @@ export function TokenPasswordView({
               disabled={submitting}
             />
 
-            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
-              <p className="font-semibold text-slate-900">Password requirements</p>
-              <ul className="mt-1.5 space-y-1">
-                {[
-                  {
-                    key: "len",
-                    ok: policyCheck.lengthOk,
-                    label: `${PASSWORD_MIN_LENGTH}–${PASSWORD_MAX_LENGTH} characters`,
-                  },
-                  {
-                    key: "upper",
-                    ok: policyCheck.hasUppercase,
-                    label: "At least one uppercase letter (A-Z)",
-                  },
-                  {
-                    key: "special",
-                    ok: policyCheck.hasSpecial,
-                    label: "At least one special character",
-                  },
-                ].map((req) => (
-                  <li
-                    key={req.key}
-                    className={req.ok ? "text-emerald-800" : "text-slate-600"}
-                  >
-                    {req.ok ? "✓ " : "○ "}
-                    {req.label}
-                  </li>
-                ))}
-              </ul>
-              <p className="mt-2 text-[11px] text-slate-500">
-                Allowed special characters: <code>{PASSWORD_SPECIAL_CHARS}</code>
-              </p>
-            </div>
+            <PasswordPolicyChecklist password={newPassword} />
 
-            <Input
+            <PasswordInput
               label="Confirm new password"
               name="confirm_password"
-              type="password"
               autoComplete="new-password"
               required
               value={confirmPassword}
@@ -217,6 +156,7 @@ export function TokenPasswordView({
 
             <Button
               type="submit"
+              size="lg"
               loading={submitting}
               loadingLabel="Saving..."
               disabled={!canSubmit}
@@ -225,8 +165,8 @@ export function TokenPasswordView({
               {isInvite ? "Activate account" : "Reset password"}
             </Button>
 
-            <p className="text-center text-xs text-slate-600">
-              <Link href="/login" className="text-blue-700 hover:underline">
+            <p className="text-center text-xs text-muted">
+              <Link href="/login" className="text-accent hover:underline">
                 Back to sign in
               </Link>
             </p>

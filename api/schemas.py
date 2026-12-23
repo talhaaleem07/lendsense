@@ -171,6 +171,7 @@ class PublicConfigResponse(StrictSchema):
     visibility_scope: Literal["all", "own_and_assigned"] = "all"
     min_input_coverage: float = 0.0
     document_retention_days: int = 0
+    demo_hint: str | None = None
 
 
 class ChangePasswordRequest(StrictSchema):

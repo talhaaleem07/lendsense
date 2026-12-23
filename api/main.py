@@ -1201,6 +1201,11 @@ def create_app(
             visibility_scope=svc.settings.visibility_scope,
             min_input_coverage=svc.settings.min_input_coverage,
             document_retention_days=svc.settings.document_retention_days,
+            demo_hint=(
+                "Demo mode active: use your assigned demo officer email."
+                if (svc.settings.demo_mode and svc.settings.demo_login_hint)
+                else None
+            ),
         )
 
     # ------------------------------------------------------------------

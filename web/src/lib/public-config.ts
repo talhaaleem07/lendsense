@@ -32,6 +32,7 @@ export const DEFAULT_PUBLIC_CONFIG: PublicConfig = {
   visibility_scope: "all",
   min_input_coverage: 0,
   document_retention_days: 0,
+  demo_hint: null,
 };
 
 export function usePublicConfig(overrideConfig?: PublicConfig): PublicConfig {

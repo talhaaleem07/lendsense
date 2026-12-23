@@ -1,24 +1,28 @@
+import Link from "next/link";
 import type { ReactNode } from "react";
-import { clsx } from "clsx";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronRight,
   Clock,
   FileText,
   Loader2,
+  Shield,
   ShieldCheck,
+  UserCheck,
   XCircle,
 } from "lucide-react";
+import { cn } from "@/lib/cn";
 import { APPLICATION_STATUS_LABELS, ZONE_LABELS } from "@/lib/format";
 
 export type BadgeTone = "neutral" | "info" | "success" | "warning" | "danger";
 
 const TONE_STYLES: Record<BadgeTone, string> = {
-  neutral: "bg-slate-100 text-slate-800 border-slate-300",
-  info: "bg-blue-50 text-blue-900 border-blue-200",
-  success: "bg-emerald-50 text-emerald-900 border-emerald-200",
-  warning: "bg-amber-50 text-amber-900 border-amber-300",
-  danger: "bg-rose-50 text-rose-900 border-rose-200",
+  neutral: "bg-subtle text-secondary border-border-strong",
+  info: "bg-[var(--info-bg)] text-[var(--info-fg)] border-[var(--info-border)]",
+  success: "bg-[var(--success-bg)] text-[var(--success-fg)] border-[var(--success-border)]",
+  warning: "bg-[var(--warning-bg)] text-[var(--warning-fg)] border-[var(--warning-border)]",
+  danger: "bg-[var(--danger-bg)] text-[var(--danger-fg)] border-[var(--danger-border)]",
 };
 
 export function Badge({
@@ -34,7 +38,7 @@ export function Badge({
 }) {
   return (
     <span
-      className={clsx(
+      className={cn(
         "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap",
         TONE_STYLES[tone],
         className
@@ -61,7 +65,11 @@ export function StatusBadge({ status }: { status: string }) {
       icon = <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />;
       break;
     case "pending_review":
+      tone = "warning";
+      icon = <Clock className="h-3.5 w-3.5" aria-hidden="true" />;
+      break;
     case "awaiting_second_review":
+    case "escalated":
       tone = "warning";
       icon = <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />;
       break;
@@ -70,15 +78,8 @@ export function StatusBadge({ status }: { status: string }) {
       icon = <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />;
       break;
     case "documents_requested":
-      tone = "warning";
-      icon = <FileText className="h-3.5 w-3.5" aria-hidden="true" />;
-      break;
-    case "escalated":
       tone = "danger";
       icon = <XCircle className="h-3.5 w-3.5" aria-hidden="true" />;
-      break;
-    default:
-      tone = "neutral";
       break;
   }
 
@@ -89,19 +90,11 @@ export function StatusBadge({ status }: { status: string }) {
   );
 }
 
-export function ZoneBadge({ zone }: { zone: string | null | undefined }) {
-  if (!zone) {
-    return <span className="text-xs text-slate-500">Not scored</span>;
-  }
+export function ZoneBadge({ zone: rawZone }: { zone: string | null | undefined }) {
+  const zone = rawZone ?? "unavailable";
   const label = ZONE_LABELS[zone] ?? zone;
   const tone: BadgeTone =
-    zone === "low"
-      ? "success"
-      : zone === "medium"
-      ? "warning"
-      : zone === "high"
-      ? "danger"
-      : "neutral";
+    zone === "low" ? "success" : zone === "high" ? "danger" : zone === "medium" ? "warning" : "neutral";
   const icon =
     zone === "low" ? (
       <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
@@ -113,6 +106,21 @@ export function ZoneBadge({ zone }: { zone: string | null | undefined }) {
   return (
     <Badge tone={tone} icon={icon}>
       {label}
+    </Badge>
+  );
+}
+
+export function RoleBadge({ role }: { role: string }) {
+  const tone: BadgeTone = role === "admin" ? "info" : role === "senior_officer" ? "success" : "neutral";
+  const icon =
+    role === "admin" ? (
+      <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+    ) : (
+      <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+    );
+  return (
+    <Badge tone={tone} icon={icon}>
+      {role.replace("_", " ")}
     </Badge>
   );
 }
@@ -131,17 +139,12 @@ export function Card({
   className?: string;
 }) {
   return (
-    <section
-      className={clsx(
-        "rounded-lg border border-slate-200 bg-white shadow-xs",
-        className
-      )}
-    >
+    <section className={cn("rounded-xl border border-border bg-surface shadow-xs", className)}>
       {(title || description || actions) && (
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 sm:px-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5">
           <div>
-            {title && <h2 className="text-base font-semibold text-slate-900">{title}</h2>}
-            {description && <p className="mt-0.5 text-sm text-slate-600">{description}</p>}
+            {title && <h2 className="text-base font-semibold text-primary">{title}</h2>}
+            {description && <p className="mt-0.5 text-sm text-muted">{description}</p>}
           </div>
           {actions && <div className="flex items-center gap-2">{actions}</div>}
         </div>
@@ -161,8 +164,8 @@ export function Table({
   className?: string;
 }) {
   return (
-    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-      <table className={clsx("w-full border-collapse text-left text-sm", className)}>
+    <div className="overflow-x-auto rounded-xl border border-border bg-surface">
+      <table className={cn("w-full border-collapse text-left text-sm", className)}>
         {caption && <caption className="sr-only">{caption}</caption>}
         {children}
       </table>
@@ -170,10 +173,46 @@ export function Table({
   );
 }
 
+export function ResponsiveTable<T>({
+  caption,
+  rows,
+  getKey,
+  renderDesktopHeader,
+  renderDesktopRow,
+  renderMobileCard,
+}: {
+  caption: string;
+  rows: readonly T[];
+  getKey: (row: T) => string;
+  renderDesktopHeader: () => ReactNode;
+  renderDesktopRow: (row: T) => ReactNode;
+  renderMobileCard: (row: T) => ReactNode;
+}) {
+  return (
+    <div>
+      <div className="hidden md:block">
+        <Table caption={caption}>
+          <thead className="bg-subtle text-xs font-semibold uppercase text-muted">
+            {renderDesktopHeader()}
+          </thead>
+          <tbody className="divide-y divide-border">{rows.map((r) => renderDesktopRow(r))}</tbody>
+        </Table>
+      </div>
+      <div className="space-y-3 md:hidden">
+        {rows.map((r) => (
+          <div key={getKey(r)} className="rounded-xl border border-border bg-surface p-4 shadow-xs">
+            {renderMobileCard(r)}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function Spinner({ label = "Loading..." }: { label?: string }) {
   return (
-    <span role="status" className="inline-flex items-center gap-2 text-sm text-slate-700">
-      <Loader2 className="h-4 w-4 animate-spin text-blue-700" aria-hidden="true" />
+    <span role="status" className="inline-flex items-center gap-2 text-sm text-secondary">
+      <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
       <span>{label}</span>
     </span>
   );
@@ -183,7 +222,138 @@ export function Skeleton({ className }: { className?: string }) {
   return (
     <div
       aria-hidden="true"
-      className={clsx("animate-pulse rounded bg-slate-200", className ?? "h-4 w-full")}
+      className={cn("animate-pulse rounded bg-subtle", className ?? "h-4 w-full")}
     />
+  );
+}
+
+export function EmptyState({
+  icon,
+  title,
+  description,
+  action,
+}: {
+  icon?: ReactNode;
+  title: string;
+  description?: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border-strong bg-surface px-6 py-10 text-center">
+      {icon && <div className="mb-3 text-muted">{icon}</div>}
+      <h3 className="text-sm font-semibold text-primary">{title}</h3>
+      {description && <p className="mt-1 max-w-md text-xs text-muted">{description}</p>}
+      {action && <div className="mt-4">{action}</div>}
+    </div>
+  );
+}
+
+export function Breadcrumbs({
+  items,
+}: {
+  items: ReadonlyArray<{ label: string; href?: string }>;
+}) {
+  return (
+    <nav aria-label="Breadcrumb" className="mb-3 flex flex-wrap items-center gap-1 text-xs text-muted no-print">
+      {items.map((item, idx) => (
+        <span key={`${item.label}-${idx}`} className="inline-flex items-center gap-1">
+          {idx > 0 && <ChevronRight className="h-3.5 w-3.5 text-muted" aria-hidden="true" />}
+          {item.href ? (
+            <Link href={item.href} className="hover:text-primary hover:underline">
+              {item.label}
+            </Link>
+          ) : (
+            <span className="font-medium text-primary" aria-current="page">
+              {item.label}
+            </span>
+          )}
+        </span>
+      ))}
+    </nav>
+  );
+}
+
+export function PageHeader({
+  title,
+  subtitle,
+  actions,
+}: {
+  title: string;
+  subtitle?: string;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-primary">{title}</h1>
+        {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
+      </div>
+      {actions && <div className="flex flex-wrap items-center gap-2 no-print">{actions}</div>}
+    </div>
+  );
+}
+
+export function KeyValue({
+  label,
+  value,
+  mono = false,
+}: {
+  label: string;
+  value: ReactNode;
+  mono?: boolean;
+}) {
+  return (
+    <div className="space-y-0.5">
+      <dt className="text-xs font-medium text-muted">{label}</dt>
+      <dd className={cn("text-sm text-primary", mono && "font-mono tabular-nums")}>{value}</dd>
+    </div>
+  );
+}
+
+export function Stat({
+  label,
+  value,
+  hint,
+}: {
+  label: string;
+  value: ReactNode;
+  hint?: string;
+}) {
+  return (
+    <div className="rounded-xl border border-border bg-surface p-4 shadow-xs">
+      <p className="text-xs font-medium text-muted">{label}</p>
+      <p className="mt-1 text-2xl font-semibold text-primary tabular-nums">{value}</p>
+      {hint && <p className="mt-0.5 text-xs text-muted">{hint}</p>}
+    </div>
+  );
+}
+
+export function Stepper({
+  steps,
+}: {
+  steps: ReadonlyArray<{ id: string; label: string; status: "done" | "current" | "upcoming" }>;
+}) {
+  return (
+    <ol className="flex flex-wrap items-center gap-3 text-xs">
+      {steps.map((s, idx) => (
+        <li key={s.id} className="inline-flex items-center gap-1.5">
+          <span
+            className={cn(
+              "inline-flex h-5 w-5 items-center justify-center rounded-full font-semibold",
+              s.status === "done"
+                ? "bg-[var(--success-bg)] text-[var(--success-fg)]"
+                : s.status === "current"
+                  ? "bg-accent text-accent-fg"
+                  : "bg-subtle text-muted"
+            )}
+          >
+            {s.status === "done" ? "✓" : idx + 1}
+          </span>
+          <span className={s.status === "current" ? "font-semibold text-primary" : "text-muted"}>
+            {s.label}
+          </span>
+        </li>
+      ))}
+    </ol>
   );
 }

@@ -1,30 +1,50 @@
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { clsx } from "clsx";
+import { cva, type VariantProps } from "class-variance-authority";
 import { Loader2 } from "lucide-react";
+import { cn } from "@/lib/cn";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export const buttonVariants = cva(
+  "inline-flex items-center justify-center gap-2 rounded-md border font-medium transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2",
+  {
+    variants: {
+      variant: {
+        primary:
+          "bg-accent text-accent-fg border-transparent hover:bg-accent-hover disabled:opacity-50",
+        secondary:
+          "bg-surface text-primary border-border-strong hover:bg-subtle disabled:opacity-50",
+        ghost:
+          "bg-transparent text-secondary border-transparent hover:bg-subtle hover:text-primary disabled:opacity-50",
+        danger:
+          "bg-rose-700 text-white border-transparent hover:bg-rose-800 disabled:opacity-50",
+      },
+      size: {
+        sm: "min-h-8 px-3 py-1 text-xs",
+        md: "min-h-10 px-4 py-2 text-sm",
+        lg: "min-h-11 px-5 py-2.5 text-sm",
+      },
+    },
+    defaultVariants: {
+      variant: "primary",
+      size: "md",
+    },
+  }
+);
 
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: ButtonVariant;
+export type ButtonVariant = NonNullable<VariantProps<typeof buttonVariants>["variant"]>;
+export type ButtonSize = NonNullable<VariantProps<typeof buttonVariants>["size"]>;
+
+export interface ButtonProps
+  extends ButtonHTMLAttributes<HTMLButtonElement>,
+    VariantProps<typeof buttonVariants> {
   loading?: boolean;
   loadingLabel?: string;
   children: ReactNode;
 }
 
-const VARIANT_CLASSES: Record<ButtonVariant, string> = {
-  primary:
-    "bg-blue-700 text-white hover:bg-blue-800 disabled:bg-blue-300 disabled:text-white border-transparent",
-  secondary:
-    "bg-white text-slate-900 border-slate-300 hover:bg-slate-50 disabled:bg-slate-100 disabled:text-slate-400",
-  ghost:
-    "bg-transparent text-slate-700 border-transparent hover:bg-slate-100 hover:text-slate-900 disabled:text-slate-400",
-  danger:
-    "bg-rose-700 text-white hover:bg-rose-800 disabled:bg-rose-300 border-transparent",
-};
-
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
   {
     variant = "primary",
+    size = "md",
     loading = false,
     loadingLabel,
     disabled,
@@ -42,15 +62,38 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       type={type}
       disabled={isDisabled}
       aria-busy={loading || undefined}
-      className={clsx(
-        "inline-flex min-h-10 items-center justify-center gap-2 rounded-md border px-4 py-2 text-sm font-medium transition-colors cursor-pointer disabled:cursor-not-allowed",
-        VARIANT_CLASSES[variant],
-        className
-      )}
+      className={cn(buttonVariants({ variant, size }), className)}
       {...rest}
     >
       {loading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
       <span>{loading && loadingLabel ? loadingLabel : children}</span>
+    </button>
+  );
+});
+
+export interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  label: string;
+  variant?: ButtonVariant;
+  size?: "sm" | "md" | "lg";
+  children: ReactNode;
+}
+
+export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
+  { label, variant = "ghost", size = "md", className, children, type = "button", ...rest },
+  ref
+) {
+  const sizeCls =
+    size === "sm" ? "h-8 w-8" : size === "lg" ? "h-11 w-11" : "h-10 w-10";
+  return (
+    <button
+      ref={ref}
+      type={type}
+      aria-label={label}
+      title={label}
+      className={cn(buttonVariants({ variant }), "p-0", sizeCls, className)}
+      {...rest}
+    >
+      {children}
     </button>
   );
 });

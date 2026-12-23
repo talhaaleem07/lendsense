@@ -212,3 +212,11 @@ Playwright specs `web/e2e/e1..e4*.spec.ts` and harness `web/scripts/e2e.mjs` →
 - **Cold-Start Budget (`web/src/components/ServerWaking.tsx`):** `DEFAULT_MAX_WAIT_MS` increased from `90,000 ms` to `150,000 ms` with messaging explaining the free-tier Render cold start (up to ~2 minutes).
 - **Daily Quota Error (`web/src/components/ApplicationDetailView.tsx`):** `429 daily_quota_reached` renders a clear daily-quota message without triggering a per-minute `Retry-After` countdown.
 - **Admin Monitoring (`web/src/components/AdminAuditView.tsx`):** Adds `/admin/metrics` (per-process latency table, 429 count, uptime, resident memory) and `/admin/drift` (PSI drift table with `OK`/`Watch`/`Alert` badges, `sample_size`, and the mandatory demo caveat). `/admin/metrics` and `/admin/drift` are allow-listed in `matchBffRoute`.
+
+---
+
+## 10. P4 Design System, App Shell & Sign-in
+
+- **Design Tokens & Typography:** `Inter` via `next/font/google`, CSS custom properties (`light` + automatic `prefers-color-scheme: dark` with zero JS toggle/flash) mapped in Tailwind v4 `@theme inline` (`web/src/app/globals.css`, [ui_redesign_brief.md](ui_redesign_brief.md)).
+- **UI Primitives (`web/src/components/ui/`, [ui_components.md](ui_components.md)):** Upgraded with `class-variance-authority`, `tailwind-merge`, and Radix UI (`Dialog`, `DropdownMenu`, `Popover`, `Tooltip`, `VisuallyHidden`), including `BrandWordmark`, `PasswordInput` (Caps Lock hint), `ResponsiveTable`, `Stepper`, `Breadcrumbs`, `PageHeader`, `KeyValue`, `Stat`, and `Alert`.
+- **App Shell & Sign-in:** Sticky header with `/config` environment badge, Radix `DropdownMenu` account menu, `<768px` Radix `Dialog` slide-in mobile drawer (`44px` targets, route-change auto-close), split `/login` layout, and shared `PasswordPolicyChecklist` with strength meter across `/account/password`, `/accept-invite`, and `/reset-password` ([ui_redesign_notes.md](ui_redesign_notes.md)).

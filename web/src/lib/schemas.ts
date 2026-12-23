@@ -318,6 +318,7 @@ export const PublicConfigSchema = z.object({
   visibility_scope: z.enum(["all", "own_and_assigned"]).optional().default("all"),
   min_input_coverage: z.number().optional().default(0),
   document_retention_days: z.number().int().optional().default(0),
+  demo_hint: z.string().nullable().optional().default(null),
 });
 export type PublicConfig = z.infer<typeof PublicConfigSchema>;
 
