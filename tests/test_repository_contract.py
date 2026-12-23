@@ -85,8 +85,9 @@ def _seed_officers(repo: Repository) -> tuple[OfficerRecord, OfficerRecord]:
     off1 = repo.create_officer(
         OfficerRecord(
             id="OFF-C1",
-            username="contract_off1",
-            password_hash=hash_password("ValidPassphrase#1"),
+            email="contract_off1@example.test",
+            full_name="Contract One",
+            password_hash=hash_password("ValidPass#1"),
             role="officer",
             active=True,
             failed_login_count=0,
@@ -97,8 +98,9 @@ def _seed_officers(repo: Repository) -> tuple[OfficerRecord, OfficerRecord]:
     off2 = repo.create_officer(
         OfficerRecord(
             id="OFF-C2",
-            username="contract_off2",
-            password_hash=hash_password("ValidPassphrase#2"),
+            email="contract_off2@example.test",
+            full_name="Contract Two",
+            password_hash=hash_password("ValidPass#2"),
             role="senior_officer",
             active=True,
             failed_login_count=0,
@@ -115,10 +117,10 @@ def test_shared_repository_contract(contract_repo: tuple[Repository, str]) -> No
     off1, off2 = _seed_officers(repo)
 
     # Case-insensitive officer lookup & lockout tracking
-    assert repo.get_officer_by_username("CONTRACT_OFF1") is not None
+    assert repo.get_officer_by_email("CONTRACT_OFF1@example.test") is not None
     now_dt = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
     for i in range(5):
-        updated = repo.record_failed_login("contract_off1", now=now_dt + timedelta(seconds=i))
+        updated = repo.record_failed_login("contract_off1@example.test", now=now_dt + timedelta(seconds=i))
         assert updated is not None
     assert updated.failed_login_count == 5
     assert updated.locked_until is not None
@@ -412,10 +414,10 @@ def test_postgres_migrations_constraints_concurrency_audit_checkpointer_and_purg
         try:
             repo = PostgresRepository(pool=pool, schema=schema)
             off1 = create_officer_account(
-                repo, username="db_off1", password="ValidPassword#1", role="officer", officer_id="OFF-DB1"
+                repo, email="db_off1@example.test", full_name="DB Officer", password="ValidPass#1", role="officer", officer_id="OFF-DB1"
             )
             off2 = create_officer_account(
-                repo, username="db_sen1", password="ValidPassword#2", role="senior_officer", officer_id="OFF-DB2"
+                repo, email="db_sen1@example.test", full_name="DB Senior", password="ValidPass#2", role="senior_officer", officer_id="OFF-DB2"
             )
             now = utc_now_iso()
             app = ApplicationRecord(

@@ -54,7 +54,10 @@ describe("LoginView, ServerWaking, ApplicationsListView, and Session Expiry", ()
       http.post("*/api/auth/login", () =>
         HttpResponse.json({
           officerId: "OFF-01",
+          email: "officer1@example.test",
+          fullName: "Officer One",
           role: "officer",
+          mustChangePassword: false,
           expiresAt: "2026-12-18T10:00:00Z",
         })
       )
@@ -64,7 +67,7 @@ describe("LoginView, ServerWaking, ApplicationsListView, and Session Expiry", ()
     render(<LoginView />);
 
     await screen.findByText(/Policy v1\.1/i);
-    await user.type(screen.getByLabelText(/^Username/i), "officer1");
+    await user.type(screen.getByLabelText(/^Email/i), "officer1@example.test");
     const pwInput = document.querySelector('input[name="password"]') as HTMLInputElement;
     expect(pwInput.type).toBe("password");
     await user.type(pwInput, "test-only-password-123");
@@ -96,7 +99,7 @@ describe("LoginView, ServerWaking, ApplicationsListView, and Session Expiry", ()
             {
               error: {
                 code: "unauthorized",
-                message: "Invalid username or password.",
+                message: "Invalid email or password.",
                 request_id: "req-1",
               },
             },
@@ -121,7 +124,7 @@ describe("LoginView, ServerWaking, ApplicationsListView, and Session Expiry", ()
       await flushMicrotasksAndIO();
     });
 
-    fireEvent.change(screen.getByLabelText(/^Username/i), { target: { value: "officer1" } });
+    fireEvent.change(screen.getByLabelText(/^Email/i), { target: { value: "officer1@example.test" } });
     const pw = document.querySelector('input[name="password"]') as HTMLInputElement;
     fireEvent.change(pw, { target: { value: "wrong-password-test" } });
 
@@ -129,7 +132,7 @@ describe("LoginView, ServerWaking, ApplicationsListView, and Session Expiry", ()
       fireEvent.submit(screen.getByRole("button", { name: "Sign in" }).closest("form")!);
       await flushMicrotasksAndIO();
     });
-    expect(screen.getAllByText("Invalid username or password.").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Invalid email or password.").length).toBeGreaterThan(0);
 
     // Trigger 429 with 3s Retry-After
     await act(async () => {
@@ -315,9 +318,11 @@ describe("LoginView, ServerWaking, ApplicationsListView, and Session Expiry", ()
       <AppShell
         officer={{
           officer_id: "OFF-1",
-          username: "officer1",
+          email: "officer1@example.test",
+          full_name: "Officer One",
           role: "officer",
           active: true,
+          must_change_password: false,
         }}
         initialHealth={OK_HEALTH}
       >

@@ -117,8 +117,10 @@ describe("BFF Allow-List, Session Cookies, CSRF, and Upstream Proxy Isolation", 
           token_type: "Bearer",
           expires_in: 1800,
           officer_id: "OFF-TEST-1",
-          username: "officer1",
+          email: "officer1@example.test",
+          full_name: "Officer One",
           role: "officer",
+          must_change_password: false,
         })
       )
     );
@@ -126,13 +128,13 @@ describe("BFF Allow-List, Session Cookies, CSRF, and Upstream Proxy Isolation", 
     const req = new NextRequest(`${TEST_ORIGIN}/api/auth/login`, {
       method: "POST",
       headers: makeCsrfHeaders({ "content-type": "application/json" }),
-      body: JSON.stringify({ username: "officer1", password: "test-only-password" }),
+      body: JSON.stringify({ email: "officer1@example.test", password: "test-only-password" }),
     });
     const res = await loginPost(req);
     expect(res.status).toBe(200);
     const json = await res.json();
 
-    expect(Object.keys(json).sort()).toEqual(["expiresAt", "officerId", "role"]);
+    expect(Object.keys(json).sort()).toEqual(["email", "expiresAt", "fullName", "mustChangePassword", "officerId", "role"]);
     expect(json.officerId).toBe("OFF-TEST-1");
     expect(json.role).toBe("officer");
     expect(JSON.stringify(json)).not.toContain(fakeUpstreamToken);

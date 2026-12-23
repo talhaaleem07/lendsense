@@ -200,18 +200,19 @@ def _make_test_settings(tmp_path: Path, **overrides: Any) -> Settings:
 
 def _seed_test_officers(repo: InMemoryRepository) -> dict[str, dict[str, str]]:
     now = utc_now_iso()
-    pw_hash = hash_password("TestOfficerPass#2026")
+    pw_hash = hash_password("TestPass#26")
     seeded = [
-        ("OFF-01", "officer1", "officer"),
-        ("OFF-02", "senior1", "senior_officer"),
-        ("ADM-01", "admin1", "admin"),
+        ("OFF-01", "officer1@example.test", "officer"),
+        ("OFF-02", "senior1@example.test", "senior_officer"),
+        ("ADM-01", "admin1@example.test", "admin"),
     ]
     headers: dict[str, dict[str, str]] = {}
-    for oid, uname, role in seeded:
+    for oid, email, role in seeded:
         repo.create_officer(
             OfficerRecord(
                 id=oid,
-                username=uname,
+                email=email,
+                full_name=oid,
                 password_hash=pw_hash,
                 role=role,
                 active=True,
@@ -826,8 +827,9 @@ def test_decisions_refusals_four_eyes_and_state_machine(
         repo_b.create_officer(
             OfficerRecord(
                 id="OFF-03",
-                username="senior2",
-                password_hash=hash_password("TestOfficerPass#2026"),
+                email="senior2@example.test",
+                full_name="Senior Two",
+                password_hash=hash_password("TestPass#26"),
                 role="senior_officer",
                 active=True,
                 failed_login_count=0,

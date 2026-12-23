@@ -228,8 +228,9 @@ def _build_day24_client(
     repo.create_officer(
         OfficerRecord(
             id="OFF-01",
-            username="officer1",
-            password_hash=hash_password("OfficerStrongPass123!"),
+            email="officer1@example.test",
+            full_name="Officer One",
+            password_hash=hash_password("OffPass#123!"),
             role="officer",
             active=True,
             failed_login_count=0,
@@ -240,8 +241,9 @@ def _build_day24_client(
     repo.create_officer(
         OfficerRecord(
             id="ADM-01",
-            username="admin1",
-            password_hash=hash_password("AdminStrongPass123!"),
+            email="admin1@example.test",
+            full_name="Admin One",
+            password_hash=hash_password("AdmPass#123!"),
             role="admin",
             active=True,
             failed_login_count=0,
@@ -304,14 +306,14 @@ def test_gateway_key_enforcement_and_client_ip_isolation() -> None:
         assert client.get("/health").status_code == 200
 
         # Missing or wrong gateway key -> 403 gateway_required
-        r_missing = client.post("/auth/login", json={"username": "officer1", "password": "wrong"})
+        r_missing = client.post("/auth/login", json={"email": "officer1@example.test", "password": "wrong"})
         assert r_missing.status_code == 403
         assert r_missing.json()["error"]["code"] == "gateway_required"
 
         r_bad = client.post(
             "/auth/login",
             headers={"X-Gateway-Key": "wrong-key", "X-Client-IP": "198.51.100.1"},
-            json={"username": "officer1", "password": "wrong"},
+            json={"email": "officer1@example.test", "password": "wrong"},
         )
         assert r_bad.status_code == 403
 
@@ -319,9 +321,9 @@ def test_gateway_key_enforcement_and_client_ip_isolation() -> None:
         gw_a = {"X-Gateway-Key": _TEST_GW_KEY, "X-Client-IP": "198.51.100.10"}
         gw_b = {"X-Gateway-Key": _TEST_GW_KEY, "X-Client-IP": "203.0.113.20"}
         for _ in range(3):
-            assert client.post("/auth/login", headers=gw_a, json={"username": "ghost", "password": "bad"}).status_code == 401
-        assert client.post("/auth/login", headers=gw_a, json={"username": "ghost", "password": "bad"}).status_code == 429
-        assert client.post("/auth/login", headers=gw_b, json={"username": "ghost", "password": "bad"}).status_code == 401
+            assert client.post("/auth/login", headers=gw_a, json={"email": "ghost@example.test", "password": "bad"}).status_code == 401
+        assert client.post("/auth/login", headers=gw_a, json={"email": "ghost@example.test", "password": "bad"}).status_code == 429
+        assert client.post("/auth/login", headers=gw_b, json={"email": "ghost2@example.test", "password": "bad"}).status_code == 401
     finally:
         client.__exit__(None, None, None)
 
@@ -330,7 +332,7 @@ def test_daily_cap_cache_exemption_rollover_and_concurrency() -> None:
     now_holder = [datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc).timestamp()]
     client, repo = _build_day24_client(daily_score_limit=1, clock_fn=lambda: now_holder[0])
     try:
-        tok = client.post("/auth/login", json={"username": "officer1", "password": "OfficerStrongPass123!"}).json()["access_token"]
+        tok = client.post("/auth/login", json={"email": "officer1@example.test", "password": "OffPass#123!"}).json()["access_token"]
         hdr = {"Authorization": f"Bearer {tok}"}
 
         def _make_ready_app(headers: dict[str, str] | None = None) -> str:
@@ -387,7 +389,7 @@ def test_daily_cap_cache_exemption_rollover_and_concurrency() -> None:
 
         # Next UTC day rolls over -> re-login (30 min JWT TTL) and app2 scores cleanly
         now_holder[0] = datetime(2026, 12, 23, 0, 5, tzinfo=timezone.utc).timestamp()
-        tok2 = client.post("/auth/login", json={"username": "officer1", "password": "OfficerStrongPass123!"}).json()["access_token"]
+        tok2 = client.post("/auth/login", json={"email": "officer1@example.test", "password": "OffPass#123!"}).json()["access_token"]
         hdr2 = {"Authorization": f"Bearer {tok2}"}
         assert client.post(f"/applications/{app2}/score", headers=hdr2).status_code == 200
 
@@ -440,8 +442,8 @@ def test_psi_math_hand_computed_and_drift_metrics_endpoints(caplog: pytest.LogCa
     }
     client, repo = _build_day24_client(drift_reference=ref, drift_min_samples=2)
     try:
-        off_tok = client.post("/auth/login", json={"username": "officer1", "password": "OfficerStrongPass123!"}).json()["access_token"]
-        adm_tok = client.post("/auth/login", json={"username": "admin1", "password": "AdminStrongPass123!"}).json()["access_token"]
+        off_tok = client.post("/auth/login", json={"email": "officer1@example.test", "password": "OffPass#123!"}).json()["access_token"]
+        adm_tok = client.post("/auth/login", json={"email": "admin1@example.test", "password": "AdmPass#123!"}).json()["access_token"]
 
         # Officer denied -> 403
         assert client.get("/admin/metrics", headers={"Authorization": f"Bearer {off_tok}"}).status_code == 403
@@ -551,7 +553,7 @@ def test_secret_scrubbing_and_deploy_configs_and_post_deploy_helpers(monkeypatch
             )
         if path == "/api/auth/login":
             body = json.loads(req.content.decode("utf-8"))
-            if body.get("username") == "flood_user":
+            if body.get("email") == "flood_user@example.test":
                 flood_calls += 1
                 if flood_calls >= 6:
                     return httpx.Response(429, headers={"Retry-After": "60"})
@@ -590,9 +592,9 @@ def test_secret_scrubbing_and_deploy_configs_and_post_deploy_helpers(monkeypatch
     records = run_post_deploy_check(
         web_url="https://web.example.test",
         api_url="https://api.example.test",
-        username="off1",
+        email="off1@example.test",
         password="test-password-only",
-        flood_username="flood_user",
+        flood_email="flood_user@example.test",
         decide=False,
         write_report=False,
         transport=httpx.MockTransport(mock_deploy_handler),

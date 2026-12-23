@@ -61,7 +61,7 @@ def _setup_app(
     settings = _make_test_settings(tmp_path, **(settings_overrides or {}))
     repo = InMemoryRepository()
     now = utc_now_iso()
-    pw_hash = hash_password("StrongPassphrase#123")
+    pw_hash = hash_password("StrongPass#1")
     for oid, uname, role in (
         ("OFF-01", "officer1", "officer"),
         ("OFF-02", "officer2", "officer"),
@@ -72,7 +72,8 @@ def _setup_app(
         repo.create_officer(
             OfficerRecord(
                 id=oid,
-                username=uname,
+                email=f"{uname}@example.test",
+                full_name=uname,
                 password_hash=pw_hash,
                 role=role,
                 active=True,
@@ -112,17 +113,17 @@ def _setup_app(
 # (1) scrypt hashing round-trip, dummy verification, password policy
 # ---------------------------------------------------------------------------
 def test_scrypt_hashing_dummy_and_length_rules() -> None:
-    pw = "CorrectHorseBatteryStaple#2026"
+    pw = "ValidPass#12"
     h1 = hash_password(pw)
     h2 = hash_password(pw)
     assert h1.startswith("scrypt$16384$8$1$")
     assert h1 != h2  # unique 16-byte random salt
     assert verify_password(pw, h1) is True
-    assert verify_password("WrongPassword#2026", h1) is False
+    assert verify_password("WrongPass#12", h1) is False
     assert verify_password(pw, "malformed$hash") is False
     assert dummy_password_verify("anything") is False
 
-    for bad_pw in ("short11char", "x" * 129, "null\x00bytepass123"):
+    for bad_pw in ("Short1!", "TooLongPass#1", "noupper1!", "NoSpecial1", "null\x00pass!A"):
         with pytest.raises(ValueError):
             hash_password(bad_pw)
 
@@ -224,7 +225,7 @@ def test_jwt_validation_and_revocation(tmp_path: Path, monkeypatch: pytest.Monke
     with TestClient(app) as client:
         login = client.post(
             "/auth/login",
-            json={"username": "officer1", "password": "StrongPassphrase#123"},
+            json={"email": "officer1@example.test", "password": "StrongPass#1"},
         )
         assert login.status_code == 200
         tok = login.json()["access_token"]
@@ -253,20 +254,20 @@ def test_login_lockout_and_reset_with_fake_clock(
     )
     with TestClient(app) as client:
         # Unknown user returns exact same generic 401 error as wrong password
-        r_unk = client.post("/auth/login", json={"username": "no_such_user", "password": "WrongPassword#123"})
-        r_bad = client.post("/auth/login", json={"username": "officer1", "password": "WrongPassword#123"})
+        r_unk = client.post("/auth/login", json={"email": "no_such_user@example.test", "password": "WrongPass#12"})
+        r_bad = client.post("/auth/login", json={"email": "officer1@example.test", "password": "WrongPass#12"})
         assert r_unk.status_code == 401 and r_bad.status_code == 401
         assert r_unk.json()["error"]["message"] == r_bad.json()["error"]["message"]
 
         # 4 more wrong attempts -> total 5 failures -> account locked
         for _ in range(4):
-            r = client.post("/auth/login", json={"username": "officer1", "password": "WrongPassword#123"})
+            r = client.post("/auth/login", json={"email": "officer1@example.test", "password": "WrongPass#12"})
             assert r.status_code == 401
 
         # Even with the CORRECT password, locked account returns 429 + Retry-After
         r_locked = client.post(
             "/auth/login",
-            json={"username": "officer1", "password": "StrongPassphrase#123"},
+            json={"email": "officer1@example.test", "password": "StrongPass#1"},
         )
         assert r_locked.status_code == 429
         assert r_locked.json()["error"]["code"] == "rate_limited"
@@ -276,10 +277,10 @@ def test_login_lockout_and_reset_with_fake_clock(
         now_box[0] += 16 * 60
         r_ok = client.post(
             "/auth/login",
-            json={"username": "officer1", "password": "StrongPassphrase#123"},
+            json={"email": "officer1@example.test", "password": "StrongPass#1"},
         )
         assert r_ok.status_code == 200
-        off = repo.get_officer_by_username("officer1")
+        off = repo.get_officer_by_email("officer1@example.test")
         assert off is not None and off.failed_login_count == 0 and off.locked_until is None
 
 
@@ -317,7 +318,7 @@ def test_authorization_401_403_and_policy_role_matrix(
         # Log in officer1, officer2, senior1, admin1
         tokens = {}
         for uname in ("officer1", "officer2", "senior1", "admin1"):
-            r = client.post("/auth/login", json={"username": uname, "password": "StrongPassphrase#123"})
+            r = client.post("/auth/login", json={"email": f"{uname}@example.test", "password": "StrongPass#1"})
             assert r.status_code == 200
             tokens[uname] = {"Authorization": f"Bearer {r.json()['access_token']}"}
 
@@ -383,8 +384,8 @@ def test_authorization_401_403_and_policy_role_matrix(
         fake_scorer=_make_fake_scorer(raw_prob=0.05, cal_prob=0.06, zone="low"),
     )
     with TestClient(app_exc) as client_e:
-        t_off = {"Authorization": f"Bearer {client_e.post('/auth/login', json={'username': 'officer1', 'password': 'StrongPassphrase#123'}).json()['access_token']}"}
-        t_sen = {"Authorization": f"Bearer {client_e.post('/auth/login', json={'username': 'senior1', 'password': 'StrongPassphrase#123'}).json()['access_token']}"}
+        t_off = {"Authorization": f"Bearer {client_e.post('/auth/login', json={'email': 'officer1@example.test', 'password': 'StrongPass#1'}).json()['access_token']}"}
+        t_sen = {"Authorization": f"Bearer {client_e.post('/auth/login', json={'email': 'senior1@example.test', 'password': 'StrongPass#1'}).json()['access_token']}"}
         aid_e = client_e.post(
             "/applications",
             json=_valid_app_payload(employment_years=0.5),
@@ -450,9 +451,9 @@ def test_rate_limiter_windows_lru_and_proxy_ip(
         settings_overrides={"RATE_LIMIT_LOGIN_PER_MIN": "2"},
     )
     with TestClient(app) as client:
-        client.post("/auth/login", json={"username": "officer1", "password": "WrongPassword#123"})
-        client.post("/auth/login", json={"username": "officer1", "password": "WrongPassword#123"})
-        r_429 = client.post("/auth/login", json={"username": "officer1", "password": "WrongPassword#123"})
+        client.post("/auth/login", json={"email": "officer1@example.test", "password": "WrongPass#12"})
+        client.post("/auth/login", json={"email": "officer1@example.test", "password": "WrongPass#12"})
+        r_429 = client.post("/auth/login", json={"email": "officer1@example.test", "password": "WrongPass#12"})
         assert r_429.status_code == 429
         assert r_429.json()["error"]["code"] == "rate_limited"
         assert int(r_429.headers["retry-after"]) >= 1
@@ -512,10 +513,10 @@ def test_log_redaction_of_auth_headers_passwords_and_tokens(
     logger.addHandler(handler)
     try:
         with TestClient(app) as client:
-            secret_pw = "StrongPassphrase#123"
+            secret_pw = "StrongPass#1"
             r_login = client.post(
                 "/auth/login",
-                json={"username": "officer1", "password": secret_pw},
+                json={"email": "officer1@example.test", "password": secret_pw},
             )
             tok = r_login.json()["access_token"]
             client.get("/auth/me", headers={"Authorization": f"Bearer {tok}"})
@@ -563,7 +564,7 @@ def test_temp_slip_file_cleanup_and_stale_sweep(
         raise RuntimeError("graph boom")
 
     with TestClient(app, raise_server_exceptions=False) as client:
-        tok = client.post("/auth/login", json={"username": "officer1", "password": "StrongPassphrase#123"}).json()["access_token"]
+        tok = client.post("/auth/login", json={"email": "officer1@example.test", "password": "StrongPass#1"}).json()["access_token"]
         hdr = {"Authorization": f"Bearer {tok}"}
         aid = client.post("/applications", json=_valid_app_payload(), headers=hdr).json()["application_id"]
         client.post(
