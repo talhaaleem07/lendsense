@@ -189,11 +189,11 @@ def _spawn_uvicorn(
 def _login(
     client: httpx.Client,
     *,
-    username: str,
+    email: str,
     password: str,
 ) -> dict[str, str]:
-    r = client.post("/auth/login", json={"username": username, "password": password})
-    assert r.status_code == 200, f"Login failed for {username}: {r.status_code} {r.text}"
+    r = client.post("/auth/login", json={"email": email, "password": password})
+    assert r.status_code == 200, f"Login failed for {email}: {r.status_code} {r.text}"
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 
 
@@ -207,12 +207,12 @@ def run_live_smoke(report_path: Path = DEFAULT_SMOKE_MD_PATH) -> dict[str, Any]:
     transcript: list[dict[str, Any]] = []
     flow_summaries: dict[str, Any] = {}
     passwords = {
-        "officer1": secrets.token_urlsafe(24),
-        "officer2": secrets.token_urlsafe(24),
-        "senior1": secrets.token_urlsafe(24),
-        "senior2": secrets.token_urlsafe(24),
-        "admin1": secrets.token_urlsafe(24),
-        "lock_user": secrets.token_urlsafe(24),
+        "officer1": f"{secrets.token_hex(3)}A!9x",
+        "officer2": f"{secrets.token_hex(3)}A!9x",
+        "senior1": f"{secrets.token_hex(3)}A!9x",
+        "senior2": f"{secrets.token_hex(3)}A!9x",
+        "admin1": f"{secrets.token_hex(3)}A!9x",
+        "lock_user": f"{secrets.token_hex(3)}A!9x",
     }
 
     print(f"[smoke] Running migrations in temporary schema {smoke_schema}...", flush=True)
@@ -224,12 +224,12 @@ def run_live_smoke(report_path: Path = DEFAULT_SMOKE_MD_PATH) -> dict[str, Any]:
 
     try:
         # Seed temporary officers via api.manage helper
-        create_officer_account(repo, username="officer1", password=passwords["officer1"], role="officer", officer_id="OFF-SMK1")
-        create_officer_account(repo, username="officer2", password=passwords["officer2"], role="officer", officer_id="OFF-SMK2")
-        create_officer_account(repo, username="senior1", password=passwords["senior1"], role="senior_officer", officer_id="SEN-SMK1")
-        create_officer_account(repo, username="senior2", password=passwords["senior2"], role="senior_officer", officer_id="SEN-SMK2")
-        create_officer_account(repo, username="admin1", password=passwords["admin1"], role="admin", officer_id="ADM-SMK1")
-        create_officer_account(repo, username="lock_user", password=passwords["lock_user"], role="officer", officer_id="OFF-LOCK")
+        create_officer_account(repo, email="officer1@example.test", full_name="Officer One", password=passwords["officer1"], role="officer", officer_id="OFF-SMK1")
+        create_officer_account(repo, email="officer2@example.test", full_name="Officer Two", password=passwords["officer2"], role="officer", officer_id="OFF-SMK2")
+        create_officer_account(repo, email="senior1@example.test", full_name="Senior One", password=passwords["senior1"], role="senior_officer", officer_id="SEN-SMK1")
+        create_officer_account(repo, email="senior2@example.test", full_name="Senior Two", password=passwords["senior2"], role="senior_officer", officer_id="SEN-SMK2")
+        create_officer_account(repo, email="admin1@example.test", full_name="Admin One", password=passwords["admin1"], role="admin", officer_id="ADM-SMK1")
+        create_officer_account(repo, email="lock_user@example.test", full_name="Lock User", password=passwords["lock_user"], role="officer", officer_id="OFF-LOCK")
 
         with tempfile.TemporaryDirectory(prefix="lendsense_smoke_d20_", ignore_cleanup_errors=True) as tmpdir:
             tmp_path = Path(tmpdir)
@@ -340,11 +340,11 @@ def run_live_smoke(report_path: Path = DEFAULT_SMOKE_MD_PATH) -> dict[str, Any]:
                     assert r_exp.status_code == 401
 
                     # Log in officers (5/5 per-IP login budget on boot #1)
-                    hdr_off1 = _login(client, username="officer1", password=passwords["officer1"])
-                    hdr_off2 = _login(client, username="officer2", password=passwords["officer2"])
-                    hdr_sen1 = _login(client, username="senior1", password=passwords["senior1"])
-                    hdr_sen2 = _login(client, username="senior2", password=passwords["senior2"])
-                    hdr_adm1 = _login(client, username="admin1", password=passwords["admin1"])
+                    hdr_off1 = _login(client, email="officer1@example.test", password=passwords["officer1"])
+                    hdr_off2 = _login(client, email="officer2@example.test", password=passwords["officer2"])
+                    hdr_sen1 = _login(client, email="senior1@example.test", password=passwords["senior1"])
+                    hdr_sen2 = _login(client, email="senior2@example.test", password=passwords["senior2"])
+                    hdr_adm1 = _login(client, email="admin1@example.test", password=passwords["admin1"])
 
                     # Role violation checks
                     t0 = time.perf_counter()
@@ -616,7 +616,7 @@ def run_live_smoke(report_path: Path = DEFAULT_SMOKE_MD_PATH) -> dict[str, Any]:
                         t0 = time.perf_counter()
                         r_wrong = client2.post(
                             "/auth/login",
-                            json={"username": "lock_user", "password": "DefinitelyWrongPassword!"},
+                            json={"email": "lock_user@example.test", "password": "DefinitelyWrongPassword!"},
                         )
                         if idx == 0:
                             _record_step(transcript, flow="AuthFailures", step="wrong_password", method="POST", path="/auth/login", resp=r_wrong, latency_ms=(time.perf_counter() - t0) * 1000.0)
@@ -624,11 +624,11 @@ def run_live_smoke(report_path: Path = DEFAULT_SMOKE_MD_PATH) -> dict[str, Any]:
                     t0 = time.perf_counter()
                     r_login_429 = client2.post(
                         "/auth/login",
-                        json={"username": "lock_user", "password": "DefinitelyWrongPassword!"},
+                        json={"email": "lock_user@example.test", "password": "DefinitelyWrongPassword!"},
                     )
                     _record_step(transcript, flow="RateLimits", step="login_flood_429", method="POST", path="/auth/login", resp=r_login_429, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"Retry-After={r_login_429.headers.get('retry-after')}")
                     assert r_login_429.status_code == 429 and int(r_login_429.headers["retry-after"]) >= 1
-                    locked_rec = repo.get_officer_by_username("lock_user")
+                    locked_rec = repo.get_officer_by_email("lock_user@example.test")
                     assert locked_rec is not None and locked_rec.locked_until is not None
 
                     # Admin verify-audit (must be valid=True)
@@ -674,7 +674,7 @@ def run_live_smoke(report_path: Path = DEFAULT_SMOKE_MD_PATH) -> dict[str, Any]:
                     t0 = time.perf_counter()
                     r_locked_valid = client3.post(
                         "/auth/login",
-                        json={"username": "lock_user", "password": passwords["lock_user"]},
+                        json={"email": "lock_user@example.test", "password": passwords["lock_user"]},
                     )
                     _record_step(transcript, flow="AuthFailures", step="db_lockout_blocks_valid_password", method="POST", path="/auth/login", resp=r_locked_valid, latency_ms=(time.perf_counter() - t0) * 1000.0, note=f"Retry-After={r_locked_valid.headers.get('retry-after')}")
                     assert r_locked_valid.status_code == 429 and int(r_locked_valid.headers["retry-after"]) >= 60

@@ -171,7 +171,7 @@ OOF subgroup analysis ([reports/fairness_report.md](reports/fairness_report.md))
 ```powershell
 # Copy .env.example to .env and set DATABASE_URL, GEMINI_API_KEY, JWT_SECRET (>=32 chars)
 .\.venv\Scripts\python.exe -m api.manage migrate
-.\.venv\Scripts\python.exe -m api.manage create-officer --username officer1 --role officer
+.\.venv\Scripts\python.exe -m api.manage create-officer --email officer1@example.test --full-name "Officer One" --role officer
 .\.venv\Scripts\python.exe -m api.dev   # single worker on 127.0.0.1:8000
 ```
 

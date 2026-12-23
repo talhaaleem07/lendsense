@@ -26,6 +26,7 @@ from api.audit import (
 from api.db import is_connection_closed_error
 from api.errors import ConflictError, DailyQuotaReachedError, InvalidStateError, NotFoundError
 from api.migrations_runner import validate_schema_name
+from api.security import normalize_and_validate_email
 from src.policy_store import DatabaseConnectionError, redact_db_secrets
 
 T = TypeVar("T")
@@ -76,7 +77,7 @@ def _as_utc_dt(value: datetime | str | None) -> datetime | None:
 @dataclass
 class OfficerRecord:
     id: str
-    username: str
+    email: str
     password_hash: str
     role: str
     active: bool
@@ -84,6 +85,10 @@ class OfficerRecord:
     locked_until: str | None
     created_at: str
     last_login_at: str | None = None
+    full_name: str = ""
+    must_change_password: bool = False
+    password_changed_at: str | None = None
+    username: str | None = None
 
 
 @dataclass
@@ -216,7 +221,7 @@ class Repository(Protocol):
     def create_officer(self, officer: OfficerRecord) -> OfficerRecord:
         ...
 
-    def get_officer_by_username(self, username: str) -> OfficerRecord | None:
+    def get_officer_by_email(self, email: str) -> OfficerRecord | None:
         ...
 
     def get_officer_by_id(self, officer_id: str) -> OfficerRecord | None:
@@ -225,15 +230,25 @@ class Repository(Protocol):
     def list_officers(self) -> list[OfficerRecord]:
         ...
 
-    def deactivate_officer(self, username: str) -> OfficerRecord:
+    def set_officer_email(self, officer_id: str, email: str) -> OfficerRecord:
         ...
 
-    def update_officer_password(self, username: str, password_hash: str) -> OfficerRecord:
+    def deactivate_officer(self, email: str) -> OfficerRecord:
+        ...
+
+    def update_officer_password(
+        self,
+        email: str,
+        password_hash: str,
+        *,
+        clear_must_change: bool = True,
+        changed_at: datetime | None = None,
+    ) -> OfficerRecord:
         ...
 
     def record_failed_login(
         self,
-        username: str,
+        email: str,
         *,
         now: datetime,
         max_failures: int = 5,
@@ -396,21 +411,24 @@ class InMemoryRepository:
 
     # --- Officers & auth ---
     def create_officer(self, officer: OfficerRecord) -> OfficerRecord:
+        norm_email = normalize_and_validate_email(officer.email)
         with self._lock:
             if officer.id in self._officers:
                 raise ConflictError(f"Officer ID {officer.id!r} already exists.")
-            uname_low = officer.username.strip().lower()
-            if any(o.username.strip().lower() == uname_low for o in self._officers.values()):
-                raise ConflictError(f"Officer username {officer.username!r} already exists.")
-            stored = replace(officer)
+            if any(o.email.strip().lower() == norm_email for o in self._officers.values() if o.email):
+                raise ConflictError(f"Officer email {norm_email!r} already exists.")
+            stored = replace(officer, email=norm_email)
             self._officers[stored.id] = stored
             return replace(stored)
 
-    def get_officer_by_username(self, username: str) -> OfficerRecord | None:
-        low = username.strip().lower()
+    def get_officer_by_email(self, email: str) -> OfficerRecord | None:
+        try:
+            norm = normalize_and_validate_email(email)
+        except ValueError:
+            return None
         with self._lock:
             for o in self._officers.values():
-                if o.username.strip().lower() == low:
+                if o.email and o.email.strip().lower() == norm:
                     return replace(o)
             return None
 
@@ -426,39 +444,67 @@ class InMemoryRepository:
                 key=lambda x: (x.created_at, x.id),
             )
 
-    def deactivate_officer(self, username: str) -> OfficerRecord:
-        low = username.strip().lower()
+    def set_officer_email(self, officer_id: str, email: str) -> OfficerRecord:
+        norm = normalize_and_validate_email(email)
         with self._lock:
-            for oid, o in self._officers.items():
-                if o.username.strip().lower() == low:
+            o = self._officers.get(officer_id)
+            if o is None:
+                raise NotFoundError(f"Officer ID {officer_id!r} not found.")
+            if any(
+                other.id != officer_id and other.email and other.email.strip().lower() == norm
+                for other in self._officers.values()
+            ):
+                raise ConflictError(f"Officer email {norm!r} already exists.")
+            o.email = norm
+            return replace(o)
+
+    def deactivate_officer(self, email: str) -> OfficerRecord:
+        norm = normalize_and_validate_email(email)
+        with self._lock:
+            for _oid, o in self._officers.items():
+                if o.email and o.email.strip().lower() == norm:
                     o.active = False
                     return replace(o)
-            raise NotFoundError(f"Officer {username!r} not found.")
+            raise NotFoundError(f"Officer {norm!r} not found.")
 
-    def update_officer_password(self, username: str, password_hash: str) -> OfficerRecord:
-        low = username.strip().lower()
+    def update_officer_password(
+        self,
+        email: str,
+        password_hash: str,
+        *,
+        clear_must_change: bool = True,
+        changed_at: datetime | None = None,
+    ) -> OfficerRecord:
+        norm = normalize_and_validate_email(email)
+        ts_iso = (_as_utc_dt(changed_at) or utc_now_dt()).isoformat()
         with self._lock:
             for o in self._officers.values():
-                if o.username.strip().lower() == low:
+                if o.email and o.email.strip().lower() == norm:
                     o.password_hash = password_hash
                     o.failed_login_count = 0
                     o.locked_until = None
+                    o.password_changed_at = ts_iso
+                    if clear_must_change:
+                        o.must_change_password = False
                     return replace(o)
-            raise NotFoundError(f"Officer {username!r} not found.")
+            raise NotFoundError(f"Officer {norm!r} not found.")
 
     def record_failed_login(
         self,
-        username: str,
+        email: str,
         *,
         now: datetime,
         max_failures: int = 5,
         lock_minutes: int = 15,
     ) -> OfficerRecord | None:
-        low = username.strip().lower()
+        try:
+            norm = normalize_and_validate_email(email)
+        except ValueError:
+            return None
         now_utc = _as_utc_dt(now) or utc_now_dt()
         with self._lock:
             for o in self._officers.values():
-                if o.username.strip().lower() == low:
+                if o.email and o.email.strip().lower() == norm:
                     # If an earlier lock already expired, restart failure counter cleanly
                     locked_dt = _as_utc_dt(o.locked_until)
                     if locked_dt is not None and locked_dt <= now_utc:
@@ -914,10 +960,14 @@ class SqliteRepository:
                 """
                 CREATE TABLE IF NOT EXISTS officers (
                     id TEXT PRIMARY KEY,
-                    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    email TEXT UNIQUE COLLATE NOCASE,
+                    username TEXT,
+                    full_name TEXT NOT NULL DEFAULT '',
                     password_hash TEXT NOT NULL,
                     role TEXT NOT NULL,
                     active INTEGER NOT NULL DEFAULT 1,
+                    must_change_password INTEGER NOT NULL DEFAULT 0,
+                    password_changed_at TEXT,
                     failed_login_count INTEGER NOT NULL DEFAULT 0,
                     locked_until TEXT,
                     created_at TEXT NOT NULL,
@@ -1054,10 +1104,14 @@ class SqliteRepository:
     def _row_to_officer(row: sqlite3.Row) -> OfficerRecord:
         return OfficerRecord(
             id=row["id"],
+            email=row["email"] or "",
             username=row["username"],
+            full_name=row["full_name"] or "",
             password_hash=row["password_hash"],
             role=row["role"],
             active=bool(row["active"]),
+            must_change_password=bool(row["must_change_password"]),
+            password_changed_at=row["password_changed_at"],
             failed_login_count=int(row["failed_login_count"]),
             locked_until=row["locked_until"],
             created_at=row["created_at"],
@@ -1142,21 +1196,27 @@ class SqliteRepository:
 
     # --- Officers & auth ---
     def create_officer(self, officer: OfficerRecord) -> OfficerRecord:
+        norm_email = normalize_and_validate_email(officer.email)
         with self._lock:
             try:
                 self._conn.execute(
                     """
                     INSERT INTO officers (
-                        id, username, password_hash, role, active,
+                        id, email, username, full_name, password_hash, role, active,
+                        must_change_password, password_changed_at,
                         failed_login_count, locked_until, created_at, last_login_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         officer.id,
+                        norm_email,
                         officer.username,
+                        officer.full_name,
                         officer.password_hash,
                         officer.role,
                         1 if officer.active else 0,
+                        1 if officer.must_change_password else 0,
+                        officer.password_changed_at,
                         officer.failed_login_count,
                         officer.locked_until,
                         officer.created_at,
@@ -1164,16 +1224,20 @@ class SqliteRepository:
                     ),
                 )
                 self._conn.commit()
-                return replace(officer)
+                return replace(officer, email=norm_email)
             except sqlite3.IntegrityError:
                 self._conn.rollback()
                 raise ConflictError("Officer already exists.") from None
 
-    def get_officer_by_username(self, username: str) -> OfficerRecord | None:
+    def get_officer_by_email(self, email: str) -> OfficerRecord | None:
+        try:
+            norm = normalize_and_validate_email(email)
+        except ValueError:
+            return None
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM officers WHERE lower(username) = lower(?)",
-                (username.strip(),),
+                "SELECT * FROM officers WHERE lower(email) = ?",
+                (norm,),
             ).fetchone()
             return self._row_to_officer(row) if row is not None else None
 
@@ -1192,53 +1256,88 @@ class SqliteRepository:
             ).fetchall()
             return [self._row_to_officer(r) for r in rows]
 
-    def deactivate_officer(self, username: str) -> OfficerRecord:
+    def set_officer_email(self, officer_id: str, email: str) -> OfficerRecord:
+        norm = normalize_and_validate_email(email)
+        with self._lock:
+            try:
+                cur = self._conn.execute(
+                    "UPDATE officers SET email = ? WHERE id = ?",
+                    (norm, officer_id),
+                )
+                self._conn.commit()
+            except sqlite3.IntegrityError:
+                self._conn.rollback()
+                raise ConflictError(f"Officer email {norm!r} already exists.") from None
+            if cur.rowcount == 0:
+                raise NotFoundError(f"Officer ID {officer_id!r} not found.")
+            row = self._conn.execute("SELECT * FROM officers WHERE id = ?", (officer_id,)).fetchone()
+            return self._row_to_officer(row)
+
+    def deactivate_officer(self, email: str) -> OfficerRecord:
+        norm = normalize_and_validate_email(email)
         with self._lock:
             cur = self._conn.execute(
-                "UPDATE officers SET active = 0 WHERE lower(username) = lower(?)",
-                (username.strip(),),
+                "UPDATE officers SET active = 0 WHERE lower(email) = ?",
+                (norm,),
             )
             self._conn.commit()
             if cur.rowcount == 0:
-                raise NotFoundError(f"Officer {username!r} not found.")
+                raise NotFoundError(f"Officer {norm!r} not found.")
             row = self._conn.execute(
-                "SELECT * FROM officers WHERE lower(username) = lower(?)",
-                (username.strip(),),
+                "SELECT * FROM officers WHERE lower(email) = ?",
+                (norm,),
             ).fetchone()
             return self._row_to_officer(row)
 
-    def update_officer_password(self, username: str, password_hash: str) -> OfficerRecord:
+    def update_officer_password(
+        self,
+        email: str,
+        password_hash: str,
+        *,
+        clear_must_change: bool = True,
+        changed_at: datetime | None = None,
+    ) -> OfficerRecord:
+        norm = normalize_and_validate_email(email)
+        ts_iso = (_as_utc_dt(changed_at) or utc_now_dt()).isoformat()
         with self._lock:
             cur = self._conn.execute(
                 """
                 UPDATE officers
-                SET password_hash = ?, failed_login_count = 0, locked_until = NULL
-                WHERE lower(username) = lower(?)
+                SET password_hash = ?,
+                    failed_login_count = 0,
+                    locked_until = NULL,
+                    password_changed_at = ?,
+                    must_change_password = CASE WHEN ? THEN 0 ELSE must_change_password END
+                WHERE lower(email) = ?
                 """,
-                (password_hash, username.strip()),
+                (password_hash, ts_iso, 1 if clear_must_change else 0, norm),
             )
             self._conn.commit()
             if cur.rowcount == 0:
-                raise NotFoundError(f"Officer {username!r} not found.")
+                raise NotFoundError(f"Officer {norm!r} not found.")
             row = self._conn.execute(
-                "SELECT * FROM officers WHERE lower(username) = lower(?)",
-                (username.strip(),),
+                "SELECT * FROM officers WHERE lower(email) = ?",
+                (norm,),
             ).fetchone()
             return self._row_to_officer(row)
 
     def record_failed_login(
         self,
-        username: str,
+        email: str,
         *,
         now: datetime,
         max_failures: int = 5,
         lock_minutes: int = 15,
     ) -> OfficerRecord | None:
+        try:
+            norm = normalize_and_validate_email(email)
+        except ValueError:
+            return None
         now_utc = _as_utc_dt(now) or utc_now_dt()
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM officers WHERE lower(username) = lower(?)",
-                (username.strip(),),
+                "SELECT * FROM officers WHERE lower(email) = ?",
+                (norm,),
             ).fetchone()
             if row is None:
                 return None
@@ -2074,10 +2173,18 @@ class PostgresRepository:
     def _row_to_officer(row: dict[str, Any]) -> OfficerRecord:
         return OfficerRecord(
             id=str(row["id"]),
-            username=str(row["username"]),
+            email=str(row.get("email") or ""),
+            username=str(row["username"]) if row.get("username") is not None else None,
+            full_name=str(row.get("full_name") or ""),
             password_hash=str(row["password_hash"]),
             role=str(row["role"]),
             active=bool(row["active"]),
+            must_change_password=bool(row.get("must_change_password", False)),
+            password_changed_at=(
+                _as_utc_dt(row["password_changed_at"]).isoformat()
+                if row.get("password_changed_at")
+                else None
+            ),
             failed_login_count=int(row["failed_login_count"]),
             locked_until=_as_utc_dt(row["locked_until"]).isoformat() if row["locked_until"] else None,
             created_at=_as_utc_dt(row["created_at"]).isoformat() if row["created_at"] else utc_now_iso(),
@@ -2178,6 +2285,7 @@ class PostgresRepository:
     # --- Officers & auth ---
     def create_officer(self, officer: OfficerRecord) -> OfficerRecord:
         s = self.schema
+        norm_email = normalize_and_validate_email(officer.email)
 
         def _op(conn: psycopg.Connection[Any]) -> OfficerRecord:
             try:
@@ -2185,17 +2293,22 @@ class PostgresRepository:
                     row = conn.execute(
                         f"""
                         INSERT INTO {s}.officers (
-                            id, username, password_hash, role, active,
+                            id, email, username, full_name, password_hash, role, active,
+                            must_change_password, password_changed_at,
                             failed_login_count, locked_until, created_at, last_login_at
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                         RETURNING *
                         """,
                         (
                             officer.id,
+                            norm_email,
                             officer.username,
+                            officer.full_name,
                             officer.password_hash,
                             officer.role,
                             officer.active,
+                            officer.must_change_password,
+                            _as_utc_dt(officer.password_changed_at),
                             officer.failed_login_count,
                             _as_utc_dt(officer.locked_until),
                             _as_utc_dt(officer.created_at) or utc_now_dt(),
@@ -2209,13 +2322,17 @@ class PostgresRepository:
 
         return self._run_with_conn_retry(_op)
 
-    def get_officer_by_username(self, username: str) -> OfficerRecord | None:
+    def get_officer_by_email(self, email: str) -> OfficerRecord | None:
         s = self.schema
+        try:
+            norm = normalize_and_validate_email(email)
+        except ValueError:
+            return None
 
         def _op(conn: psycopg.Connection[Any]) -> OfficerRecord | None:
             row = conn.execute(
-                f"SELECT * FROM {s}.officers WHERE lower(username) = lower(%s)",
-                (username.strip(),),
+                f"SELECT * FROM {s}.officers WHERE lower(email) = %s",
+                (norm,),
             ).fetchone()
             return self._row_to_officer(row) if row is not None else None
 
@@ -2244,8 +2361,33 @@ class PostgresRepository:
 
         return self._run_with_conn_retry(_op)
 
-    def deactivate_officer(self, username: str) -> OfficerRecord:
+    def set_officer_email(self, officer_id: str, email: str) -> OfficerRecord:
         s = self.schema
+        norm = normalize_and_validate_email(email)
+
+        def _op(conn: psycopg.Connection[Any]) -> OfficerRecord:
+            try:
+                with conn.transaction():
+                    row = conn.execute(
+                        f"""
+                        UPDATE {s}.officers
+                        SET email = %s
+                        WHERE id = %s
+                        RETURNING *
+                        """,
+                        (norm, officer_id),
+                    ).fetchone()
+            except psycopg.errors.UniqueViolation:
+                raise ConflictError(f"Officer email {norm!r} already exists.") from None
+            if row is None:
+                raise NotFoundError(f"Officer ID {officer_id!r} not found.")
+            return self._row_to_officer(row)
+
+        return self._run_with_conn_retry(_op)
+
+    def deactivate_officer(self, email: str) -> OfficerRecord:
+        s = self.schema
+        norm = normalize_and_validate_email(email)
 
         def _op(conn: psycopg.Connection[Any]) -> OfficerRecord:
             with conn.transaction():
@@ -2253,53 +2395,70 @@ class PostgresRepository:
                     f"""
                     UPDATE {s}.officers
                     SET active = FALSE
-                    WHERE lower(username) = lower(%s)
+                    WHERE lower(email) = %s
                     RETURNING *
                     """,
-                    (username.strip(),),
+                    (norm,),
                 ).fetchone()
             if row is None:
-                raise NotFoundError(f"Officer {username!r} not found.")
+                raise NotFoundError(f"Officer {norm!r} not found.")
             return self._row_to_officer(row)
 
         return self._run_with_conn_retry(_op)
 
-    def update_officer_password(self, username: str, password_hash: str) -> OfficerRecord:
+    def update_officer_password(
+        self,
+        email: str,
+        password_hash: str,
+        *,
+        clear_must_change: bool = True,
+        changed_at: datetime | None = None,
+    ) -> OfficerRecord:
         s = self.schema
+        norm = normalize_and_validate_email(email)
+        ts_dt = _as_utc_dt(changed_at) or utc_now_dt()
 
         def _op(conn: psycopg.Connection[Any]) -> OfficerRecord:
             with conn.transaction():
                 row = conn.execute(
                     f"""
                     UPDATE {s}.officers
-                    SET password_hash = %s, failed_login_count = 0, locked_until = NULL
-                    WHERE lower(username) = lower(%s)
+                    SET password_hash = %s,
+                        failed_login_count = 0,
+                        locked_until = NULL,
+                        password_changed_at = %s,
+                        must_change_password = CASE WHEN %s THEN FALSE ELSE must_change_password END
+                    WHERE lower(email) = %s
                     RETURNING *
                     """,
-                    (password_hash, username.strip()),
+                    (password_hash, ts_dt, clear_must_change, norm),
                 ).fetchone()
             if row is None:
-                raise NotFoundError(f"Officer {username!r} not found.")
+                raise NotFoundError(f"Officer {norm!r} not found.")
             return self._row_to_officer(row)
 
         return self._run_with_conn_retry(_op)
 
     def record_failed_login(
         self,
-        username: str,
+        email: str,
         *,
         now: datetime,
         max_failures: int = 5,
         lock_minutes: int = 15,
     ) -> OfficerRecord | None:
         s = self.schema
+        try:
+            norm = normalize_and_validate_email(email)
+        except ValueError:
+            return None
         now_utc = _as_utc_dt(now) or utc_now_dt()
 
         def _op(conn: psycopg.Connection[Any]) -> OfficerRecord | None:
             with conn.transaction():
                 row = conn.execute(
-                    f"SELECT * FROM {s}.officers WHERE lower(username) = lower(%s) FOR UPDATE",
-                    (username.strip(),),
+                    f"SELECT * FROM {s}.officers WHERE lower(email) = %s FOR UPDATE",
+                    (norm,),
                 ).fetchone()
                 if row is None:
                     return None

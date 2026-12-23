@@ -11,7 +11,7 @@ import uuid
 
 from dotenv import load_dotenv
 
-from api.audit import verify_audit_chain
+from api.audit import hash_pii_identifier, verify_audit_chain
 from api.config import DEFAULT_ENV_PATH, PROJECT_ROOT
 from api.db import SchemaPostgresSaver, create_app_pool, create_checkpoint_pool
 from api.migrations_runner import run_migrations, validate_schema_name
@@ -22,15 +22,43 @@ from api.monitoring import (
     load_drift_reference,
 )
 from api.repository import OfficerRecord, PostgresRepository, utc_now_iso
-from api.security import VALID_ROLES, hash_password, validate_password_policy
+from api.security import (
+    VALID_ROLES,
+    PasswordPolicyConfig,
+    hash_password,
+    normalize_and_validate_email,
+    validate_password_policy,
+)
 from src.policy_store import load_database_url
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 
 
-def _prompt_password_twice(prompt_label: str = "Password") -> str:
+def _policy_from_env() -> PasswordPolicyConfig:
+    return PasswordPolicyConfig(
+        min_length=int(os.getenv("PASSWORD_MIN_LENGTH", "8")),
+        max_length=int(os.getenv("PASSWORD_MAX_LENGTH", "12")),
+        require_uppercase=os.getenv("PASSWORD_REQUIRE_UPPERCASE", "true").strip().lower() in _TRUE_VALUES,
+        require_special=os.getenv("PASSWORD_REQUIRE_SPECIAL", "true").strip().lower() in _TRUE_VALUES,
+        denylist_enabled=os.getenv("PASSWORD_DENYLIST_ENABLED", "true").strip().lower() in _TRUE_VALUES,
+    )
+
+
+def _cli_email_hmac(email: str) -> str:
+    return hash_pii_identifier(
+        email,
+        audit_pii_key=os.getenv("AUDIT_PII_KEY", ""),
+        jwt_secret=os.getenv("JWT_SECRET", ""),
+    )
+
+
+def _prompt_password_twice(
+    prompt_label: str = "Password",
+    *,
+    policy: PasswordPolicyConfig | None = None,
+) -> str:
     pw1 = getpass.getpass(f"{prompt_label}: ")
-    validate_password_policy(pw1)
+    validate_password_policy(pw1, policy=policy)
     pw2 = getpass.getpass(f"Confirm {prompt_label}: ")
     if pw1 != pw2:
         raise ValueError("Passwords do not match.")
@@ -40,29 +68,35 @@ def _prompt_password_twice(prompt_label: str = "Password") -> str:
 def create_officer_account(
     repo: PostgresRepository,
     *,
-    username: str,
+    email: str,
     password: str,
     role: str,
+    full_name: str = "",
     officer_id: str | None = None,
     actor: str = "cli",
+    policy: PasswordPolicyConfig | None = None,
+    must_change_password: bool = False,
 ) -> OfficerRecord:
     """Create an officer account with scrypt password hashing and an audit log entry."""
-    clean_user = username.strip()
-    if not clean_user or len(clean_user) > 64:
-        raise ValueError("Username must be 1..64 characters.")
+    clean_email = normalize_and_validate_email(email)
+    clean_name = " ".join(full_name.strip().split())
     if role not in VALID_ROLES:
         raise ValueError(f"Role must be one of {VALID_ROLES}, got {role!r}")
-    pw_hash = hash_password(password)
+    pw_hash = hash_password(password, policy=policy)
     oid = officer_id or f"OFF-{uuid.uuid4().hex[:8].upper()}"
+    now_iso = utc_now_iso()
     rec = OfficerRecord(
         id=oid,
-        username=clean_user,
+        email=clean_email,
+        full_name=clean_name,
         password_hash=pw_hash,
         role=role,
         active=True,
+        must_change_password=must_change_password,
+        password_changed_at=now_iso,
         failed_login_count=0,
         locked_until=None,
-        created_at=utc_now_iso(),
+        created_at=now_iso,
         last_login_at=None,
     )
     created = repo.create_officer(rec)
@@ -72,7 +106,7 @@ def create_officer_account(
         entity="officer",
         entity_id=created.id,
         request_id=f"cli-{uuid.uuid4().hex[:8]}",
-        payload={"username": created.username, "role": created.role},
+        payload={"email_hmac": _cli_email_hmac(created.email), "role": created.role},
     )
     return created
 
@@ -133,17 +167,22 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("migrate", help="Apply SQL migrations and initialize PostgresSaver tables.")
 
     p_create = sub.add_parser("create-officer", help="Create an officer account (prompts password).")
-    p_create.add_argument("--username", required=True)
+    p_create.add_argument("--email", required=True)
+    p_create.add_argument("--full-name", default="", dest="full_name")
     p_create.add_argument("--role", required=True, choices=VALID_ROLES)
     p_create.add_argument("--id", default=None, help="Optional explicit officer ID (e.g. OFF-01).")
 
     sub.add_parser("list-officers", help="List officer accounts without password hashes.")
 
+    p_set_email = sub.add_parser("set-officer-email", help="Assign normalized email to an existing officer ID.")
+    p_set_email.add_argument("--officer-id", required=True, dest="officer_id")
+    p_set_email.add_argument("--email", required=True)
+
     p_deact = sub.add_parser("deactivate-officer", help="Deactivate an officer account.")
-    p_deact.add_argument("--username", required=True)
+    p_deact.add_argument("--email", required=True)
 
     p_reset = sub.add_parser("reset-password", help="Reset an officer password (prompts password).")
-    p_reset.add_argument("--username", required=True)
+    p_reset.add_argument("--email", required=True)
 
     sub.add_parser("verify-audit", help="Recompute and verify the entire audit_log hash chain.")
 
@@ -180,15 +219,18 @@ def main(argv: list[str] | None = None) -> int:
     pool, repo = _open_repo_for_schema(schema, db_url)
     try:
         if args.command == "create-officer":
-            pw = _prompt_password_twice("New officer password")
+            policy = _policy_from_env()
+            pw = _prompt_password_twice("New officer password", policy=policy)
             created = create_officer_account(
                 repo,
-                username=args.username,
+                email=args.email,
+                full_name=args.full_name,
                 password=pw,
                 role=args.role,
                 officer_id=args.id,
+                policy=policy,
             )
-            print(f"Created officer id={created.id} username={created.username} role={created.role}")
+            print(f"Created officer id={created.id} email={created.email} role={created.role}")
             return 0
 
         if args.command == "list-officers":
@@ -198,38 +240,52 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             for o in officers:
                 print(
-                    f"{o.id} | username={o.username} | role={o.role} | active={o.active} "
+                    f"{o.id} | email={o.email} | full_name={o.full_name} | role={o.role} | active={o.active} "
                     f"| failed={o.failed_login_count} | locked_until={o.locked_until} "
                     f"| last_login={o.last_login_at}"
                 )
             return 0
 
+        if args.command == "set-officer-email":
+            updated = repo.set_officer_email(args.officer_id, args.email)
+            repo.append_audit_event(
+                actor="cli",
+                action="officer_email_set",
+                entity="officer",
+                entity_id=updated.id,
+                request_id=f"cli-{uuid.uuid4().hex[:8]}",
+                payload={"email_hmac": _cli_email_hmac(updated.email)},
+            )
+            print(f"Updated officer id={updated.id} email={updated.email}")
+            return 0
+
         if args.command == "deactivate-officer":
-            updated = repo.deactivate_officer(args.username)
+            updated = repo.deactivate_officer(args.email)
             repo.append_audit_event(
                 actor="cli",
                 action="officer_deactivated",
                 entity="officer",
                 entity_id=updated.id,
                 request_id=f"cli-{uuid.uuid4().hex[:8]}",
-                payload={"username": updated.username},
+                payload={"email_hmac": _cli_email_hmac(updated.email)},
             )
-            print(f"Deactivated officer id={updated.id} username={updated.username}")
+            print(f"Deactivated officer id={updated.id} email={updated.email}")
             return 0
 
         if args.command == "reset-password":
-            pw = _prompt_password_twice("Replacement password")
-            pw_hash = hash_password(pw)
-            updated = repo.update_officer_password(args.username, pw_hash)
+            policy = _policy_from_env()
+            pw = _prompt_password_twice("Replacement password", policy=policy)
+            pw_hash = hash_password(pw, policy=policy)
+            updated = repo.update_officer_password(args.email, pw_hash)
             repo.append_audit_event(
                 actor="cli",
                 action="officer_password_reset",
                 entity="officer",
                 entity_id=updated.id,
                 request_id=f"cli-{uuid.uuid4().hex[:8]}",
-                payload={"username": updated.username},
+                payload={"email_hmac": _cli_email_hmac(updated.email)},
             )
-            print(f"Password reset and lockout cleared for id={updated.id} username={updated.username}")
+            print(f"Password reset and lockout cleared for id={updated.id} email={updated.email}")
             return 0
 
         if args.command == "verify-audit":

@@ -23,7 +23,7 @@ from pypdf import PdfReader
 from agent.nodes import VALID_HUMAN_ACTIONS, find_rules_by_tags
 from agent.params import DEFAULT_APPLICATION_DATE
 from api import API_VERSION
-from api.audit import hash_client_ip, verify_audit_chain
+from api.audit import hash_client_ip, hash_pii_identifier, verify_audit_chain
 from api.config import Settings, load_settings
 from api.monitoring import (
     PSI_ALERT_THRESHOLD,
@@ -42,6 +42,7 @@ from api.deps import (
     require_underwriter,
 )
 from api.errors import (
+    APIError,
     ConflictError,
     DecisionRefusedError,
     DemoDocumentRejectedError,
@@ -79,6 +80,8 @@ from api.schemas import (
     ApplicationSummary,
     AuditEventResponse,
     AuditVerifyResponse,
+    ChangePasswordRequest,
+    ChangePasswordResponse,
     DecisionRequest,
     DecisionResult,
     DocumentMetadata,
@@ -91,6 +94,7 @@ from api.schemas import (
     LoginResponse,
     LogoutResponse,
     OfficerProfile,
+    PasswordPolicyResponse,
     PolicyRuleItem,
     PolicyRulesListResponse,
     PolicyThresholdsDisplay,
@@ -104,10 +108,14 @@ from api.schemas import (
 )
 from api.security import (
     AuthenticatedOfficer,
+    PASSWORD_SPECIAL_CHARS,
+    PasswordPolicyConfig,
+    PasswordPolicyViolation,
     UnauthorizedError,
     authorize_decision_submission,
     create_access_token,
     dummy_password_verify,
+    hash_password,
     verify_password,
 )
 from api.storage import temp_slip_file
@@ -1038,7 +1046,32 @@ def create_app(
                 retry_after=login_rl.retry_after_seconds,
             )
 
-        officer = repo.get_officer_by_username(payload.username)
+        email_hmac = hash_pii_identifier(
+            payload.email,
+            audit_pii_key=svc.settings.audit_pii_key,
+            jwt_secret=svc.settings.jwt_secret,
+        )
+        email_rl = svc.rate_limiter.check_and_hit(
+            f"login_email:{payload.email}",
+            limit=svc.settings.rate_limit_login_per_min,
+            window_seconds=60.0,
+        )
+        if not email_rl.allowed:
+            repo.append_audit_event(
+                actor="anonymous",
+                action="rate_limit_hit",
+                entity="rate_limit",
+                entity_id="login_email",
+                request_id=req_id,
+                payload={"bucket": "login_email", "email_hmac": email_hmac, "ip_hmac": ip_hmac},
+                ts=now_dt,
+            )
+            raise RateLimitError(
+                "Too many login attempts for this account. Try again later.",
+                retry_after=email_rl.retry_after_seconds,
+            )
+
+        officer = repo.get_officer_by_email(payload.email)
         if officer is None:
             dummy_password_verify(payload.password)
             repo.append_audit_event(
@@ -1047,10 +1080,10 @@ def create_app(
                 entity="auth",
                 entity_id="unknown",
                 request_id=req_id,
-                payload={"reason": "invalid_credentials", "ip_hmac": ip_hmac},
+                payload={"reason": "invalid_credentials", "email_hmac": email_hmac, "ip_hmac": ip_hmac},
                 ts=now_dt,
             )
-            raise UnauthorizedError("Invalid username or password.", reason="invalid_credentials")
+            raise UnauthorizedError("Invalid email or password.", reason="invalid_credentials")
 
         locked_until_dt = _as_utc_dt(officer.locked_until)
         if locked_until_dt is not None and locked_until_dt > now_dt:
@@ -1062,7 +1095,7 @@ def create_app(
                 entity="officer",
                 entity_id=officer.id,
                 request_id=req_id,
-                payload={"ip_hmac": ip_hmac, "retry_after_seconds": retry_sec},
+                payload={"email_hmac": email_hmac, "ip_hmac": ip_hmac, "retry_after_seconds": retry_sec},
                 ts=now_dt,
             )
             raise RateLimitError(
@@ -1078,14 +1111,14 @@ def create_app(
                 entity="officer",
                 entity_id=officer.id,
                 request_id=req_id,
-                payload={"reason": "inactive_account", "ip_hmac": ip_hmac},
+                payload={"reason": "inactive_account", "email_hmac": email_hmac, "ip_hmac": ip_hmac},
                 ts=now_dt,
             )
-            raise UnauthorizedError("Invalid username or password.", reason="invalid_credentials")
+            raise UnauthorizedError("Invalid email or password.", reason="invalid_credentials")
 
         if not verify_password(payload.password, officer.password_hash):
             updated = repo.record_failed_login(
-                officer.username,
+                officer.email,
                 now=now_dt,
                 max_failures=svc.settings.account_lockout_max_failures,
                 lock_minutes=svc.settings.account_lockout_minutes,
@@ -1100,6 +1133,7 @@ def create_app(
                 payload={
                     "reason": "invalid_credentials",
                     "failed_login_count": fail_count,
+                    "email_hmac": email_hmac,
                     "ip_hmac": ip_hmac,
                 },
                 ts=now_dt,
@@ -1115,11 +1149,12 @@ def create_app(
                         request_id=req_id,
                         payload={
                             "lock_minutes": svc.settings.account_lockout_minutes,
+                            "email_hmac": email_hmac,
                             "ip_hmac": ip_hmac,
                         },
                         ts=now_dt,
                     )
-            raise UnauthorizedError("Invalid username or password.", reason="invalid_credentials")
+            raise UnauthorizedError("Invalid email or password.", reason="invalid_credentials")
 
         repo.record_successful_login(officer.id, now=now_dt)
         token, jti, expires_in, _exp_dt = create_access_token(
@@ -1135,7 +1170,7 @@ def create_app(
             entity="officer",
             entity_id=officer.id,
             request_id=req_id,
-            payload={"role": officer.role, "jti": jti, "ip_hmac": ip_hmac},
+            payload={"role": officer.role, "jti": jti, "email_hmac": email_hmac, "ip_hmac": ip_hmac},
             ts=now_dt,
         )
         return LoginResponse(
@@ -1143,8 +1178,23 @@ def create_app(
             token_type="Bearer",
             expires_in=expires_in,
             officer_id=officer.id,
-            username=officer.username,
+            email=officer.email,
+            full_name=officer.full_name,
             role=officer.role,  # type: ignore[arg-type]
+            must_change_password=officer.must_change_password,
+        )
+
+    @app_instance.get("/auth/password-policy", response_model=PasswordPolicyResponse, tags=["Auth"])
+    async def auth_password_policy(
+        svc: AppServices = Depends(get_services),
+    ) -> PasswordPolicyResponse:
+        return PasswordPolicyResponse(
+            min_length=svc.settings.password_min_length,
+            max_length=svc.settings.password_max_length,
+            require_uppercase=svc.settings.password_require_uppercase,
+            require_special=svc.settings.password_require_special,
+            denylist_enabled=svc.settings.password_denylist_enabled,
+            special_chars=PASSWORD_SPECIAL_CHARS,
         )
 
     @app_instance.get("/auth/me", response_model=OfficerProfile, tags=["Auth"])
@@ -1157,10 +1207,68 @@ def create_app(
             raise UnauthorizedError("Officer not found.", reason="inactive_officer")
         return OfficerProfile(
             officer_id=rec.id,
-            username=rec.username,
+            email=rec.email,
+            full_name=rec.full_name,
             role=rec.role,  # type: ignore[arg-type]
             active=rec.active,
+            must_change_password=rec.must_change_password,
             last_login_at=rec.last_login_at,
+            password_changed_at=rec.password_changed_at,
+        )
+
+    @app_instance.post("/auth/change-password", response_model=ChangePasswordResponse, tags=["Auth"])
+    async def auth_change_password(
+        payload: ChangePasswordRequest,
+        current: AuthenticatedOfficer = Depends(get_current_officer),
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> ChangePasswordResponse:
+        rec = repo.get_officer_by_id(current.officer_id)
+        if rec is None or not rec.active:
+            raise UnauthorizedError("Officer not found.", reason="inactive_officer")
+        if not verify_password(payload.current_password, rec.password_hash):
+            raise UnauthorizedError("Current password is incorrect.", reason="invalid_current_password")
+
+        policy = PasswordPolicyConfig(
+            min_length=svc.settings.password_min_length,
+            max_length=svc.settings.password_max_length,
+            require_uppercase=svc.settings.password_require_uppercase,
+            require_special=svc.settings.password_require_special,
+            denylist_enabled=svc.settings.password_denylist_enabled,
+        )
+        try:
+            new_hash = hash_password(payload.new_password, policy=policy)
+        except PasswordPolicyViolation as exc:
+            raise APIError(exc.message, status_code=422, code=exc.code) from None
+
+        now_dt = svc.now_dt()
+        updated = repo.update_officer_password(
+            rec.email,
+            new_hash,
+            clear_must_change=True,
+            changed_at=now_dt,
+        )
+        exp_dt = datetime.fromtimestamp(float(current.exp), tz=timezone.utc)
+        repo.revoke_token(jti=current.jti, officer_id=current.officer_id, expires_at=exp_dt)
+        svc.revocation_cache.mark_revoked(current.jti, float(current.exp))
+        email_hmac = hash_pii_identifier(
+            updated.email,
+            audit_pii_key=svc.settings.audit_pii_key,
+            jwt_secret=svc.settings.jwt_secret,
+        )
+        repo.append_audit_event(
+            actor=current.officer_id,
+            action="password_changed",
+            entity="officer",
+            entity_id=current.officer_id,
+            request_id=get_current_request_id(),
+            payload={"email_hmac": email_hmac, "revoked_jti": current.jti},
+            ts=now_dt,
+        )
+        return ChangePasswordResponse(
+            changed=True,
+            revoked=True,
+            password_changed_at=updated.password_changed_at or now_dt.isoformat(),
         )
 
     @app_instance.post("/auth/logout", response_model=LogoutResponse, tags=["Auth"])

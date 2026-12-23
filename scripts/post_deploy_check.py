@@ -95,9 +95,9 @@ def run_post_deploy_check(
     *,
     web_url: str,
     api_url: str | None,
-    username: str,
+    email: str,
     password: str,
-    flood_username: str = "flood_check_nonexistent",
+    flood_email: str = "flood_check_nonexistent@example.test",
     decide: bool = False,
     write_report: bool = False,
     transport: httpx.BaseTransport | None = None,
@@ -148,7 +148,7 @@ def run_post_deploy_check(
         r_login = client.post(
             f"{web_base}/api/auth/login",
             headers=csrf,
-            json={"username": username, "password": password},
+            json={"email": email, "password": password},
         )
         assert r_login.status_code == 200, f"Login failed -> {r_login.status_code}"
         login_json = r_login.json()
@@ -234,7 +234,7 @@ def run_post_deploy_check(
             rf = flood_client.post(
                 f"{web_base}/api/auth/login",
                 headers=csrf,
-                json={"username": flood_username, "password": "wrong-password-for-flood-check"},
+                json={"email": flood_email, "password": "wrong-password-for-flood-check"},
             )
             flood_status = rf.status_code
             if flood_status == 429:
@@ -256,17 +256,17 @@ def main(argv: list[str] | None = None) -> int:
 
     web_url = os.getenv("WEB_URL", "").strip()
     api_url = os.getenv("API_URL", "").strip() or None
-    username = os.getenv("CHECK_USERNAME", "").strip()
+    email = os.getenv("CHECK_EMAIL", "").strip()
     password = os.getenv("CHECK_PASSWORD", "")
-    if not web_url or not username or not password:
-        raise SystemExit("WEB_URL, CHECK_USERNAME, and CHECK_PASSWORD environment variables are required.")
+    if not web_url or not email or not password:
+        raise SystemExit("WEB_URL, CHECK_EMAIL, and CHECK_PASSWORD environment variables are required.")
 
     run_post_deploy_check(
         web_url=web_url,
         api_url=api_url,
-        username=username,
+        email=email,
         password=password,
-        flood_username=os.getenv("FLOOD_USERNAME", "flood_check_nonexistent"),
+        flood_email=os.getenv("FLOOD_EMAIL", "flood_check_nonexistent@example.test"),
         decide=bool(args.decide),
         write_report=bool(args.write_report),
     )

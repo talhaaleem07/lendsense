@@ -144,6 +144,12 @@ class Settings:
     api_gateway_key: str = ""
     daily_score_limit: int = 100
     drift_min_samples: int = 30
+    password_min_length: int = 8
+    password_max_length: int = 12
+    password_require_uppercase: bool = True
+    password_require_special: bool = True
+    password_denylist_enabled: bool = True
+    audit_pii_key: str = ""
 
     def __repr__(self) -> str:
         return (
@@ -180,6 +186,12 @@ def validate_startup_config(settings: Settings) -> Settings:
         raise ValueError("DAILY_SCORE_LIMIT must be >= 0.")
     if settings.drift_min_samples < 1:
         raise ValueError("DRIFT_MIN_SAMPLES must be >= 1.")
+    if settings.password_min_length < 1:
+        raise ValueError("PASSWORD_MIN_LENGTH must be >= 1.")
+    if settings.password_max_length < settings.password_min_length:
+        raise ValueError("PASSWORD_MAX_LENGTH must be >= PASSWORD_MIN_LENGTH.")
+    if settings.password_max_length > 128:
+        raise ValueError("PASSWORD_MAX_LENGTH must be <= 128.")
 
     repo_backend = str(settings.repository_backend).strip().lower()
     if repo_backend not in ("postgres", "sqlite", "memory"):
@@ -385,5 +397,21 @@ def load_settings(
         drift_min_samples=_parse_int(
             _get("DRIFT_MIN_SAMPLES"), name="DRIFT_MIN_SAMPLES", default=30, min_value=1
         ),
+        password_min_length=_parse_int(
+            _get("PASSWORD_MIN_LENGTH"), name="PASSWORD_MIN_LENGTH", default=8, min_value=1
+        ),
+        password_max_length=_parse_int(
+            _get("PASSWORD_MAX_LENGTH"), name="PASSWORD_MAX_LENGTH", default=12, min_value=1
+        ),
+        password_require_uppercase=_parse_bool(
+            _get("PASSWORD_REQUIRE_UPPERCASE"), name="PASSWORD_REQUIRE_UPPERCASE", default=True
+        ),
+        password_require_special=_parse_bool(
+            _get("PASSWORD_REQUIRE_SPECIAL"), name="PASSWORD_REQUIRE_SPECIAL", default=True
+        ),
+        password_denylist_enabled=_parse_bool(
+            _get("PASSWORD_DENYLIST_ENABLED"), name="PASSWORD_DENYLIST_ENABLED", default=True
+        ),
+        audit_pii_key=str(_get("AUDIT_PII_KEY") or ""),
     )
     return validate_startup_config(settings)

@@ -49,14 +49,14 @@ from api.migrations_runner import run_migrations, validate_schema_name  # noqa: 
 from api.repository import PostgresRepository  # noqa: E402
 from src.policy_store import load_database_url  # noqa: E402
 
-# Officer roster: env prefix -> (username, role, officer id). Passwords generated at runtime.
-ROSTER: dict[str, tuple[str, str, str]] = {
-    "E2E_OFFICER1": ("e2e_officer1", "officer", "OFF-E2E1"),
-    "E2E_OFFICER2": ("e2e_officer2", "officer", "OFF-E2E2"),
-    "E2E_SENIOR1": ("e2e_senior1", "senior_officer", "SEN-E2E1"),
-    "E2E_SENIOR2": ("e2e_senior2", "senior_officer", "SEN-E2E2"),
-    "E2E_ADMIN": ("e2e_admin", "admin", "ADM-E2E1"),
-    "E2E_LOCKOUT": ("e2e_lockout", "officer", "LCK-E2E1"),
+# Officer roster: env prefix -> (email, full_name, role, officer id). Passwords generated at runtime.
+ROSTER: dict[str, tuple[str, str, str, str]] = {
+    "E2E_OFFICER1": ("e2e_officer1@example.test", "E2E Officer 1", "officer", "OFF-E2E1"),
+    "E2E_OFFICER2": ("e2e_officer2@example.test", "E2E Officer 2", "officer", "OFF-E2E2"),
+    "E2E_SENIOR1": ("e2e_senior1@example.test", "E2E Senior 1", "senior_officer", "SEN-E2E1"),
+    "E2E_SENIOR2": ("e2e_senior2@example.test", "E2E Senior 2", "senior_officer", "SEN-E2E2"),
+    "E2E_ADMIN": ("e2e_admin@example.test", "E2E Admin", "admin", "ADM-E2E1"),
+    "E2E_LOCKOUT": ("e2e_lockout@example.test", "E2E Lockout", "officer", "LCK-E2E1"),
 }
 
 
@@ -143,7 +143,7 @@ def main() -> int:
     if schema in ("app", "public"):
         raise SystemExit("refusing to use a real schema")
 
-    passwords = {key: secrets.token_urlsafe(18) + "Aa1!" for key in ROSTER}
+    passwords = {key: f"{secrets.token_hex(3)}A!9x" for key in ROSTER}
     api_port, web_port = _free_port(), _free_port()
     api_base, web_base = f"http://127.0.0.1:{api_port}", f"http://127.0.0.1:{web_port}"
     api_proc: subprocess.Popen[str] | None = None
@@ -159,9 +159,9 @@ def main() -> int:
         pool.open(wait=True, timeout=15.0)
         try:
             repo = PostgresRepository(pool=pool, schema=schema, owns_pool=False)
-            for key, (username, role, officer_id) in ROSTER.items():
+            for key, (email, full_name, role, officer_id) in ROSTER.items():
                 create_officer_account(
-                    repo, username=username, password=passwords[key], role=role,
+                    repo, email=email, full_name=full_name, password=passwords[key], role=role,
                     officer_id=officer_id, actor="day22_playwright_harness",
                 )
         finally:
@@ -214,8 +214,8 @@ def main() -> int:
             pw_env.pop(secret_name, None)
         pw_env["E2E_BASE_URL"] = web_base
         pw_env["E2E_BROWSER_CHANNEL"] = channel
-        for key, (username, _role, officer_id) in ROSTER.items():
-            pw_env[f"{key}_USER"] = username
+        for key, (email, _full_name, _role, officer_id) in ROSTER.items():
+            pw_env[f"{key}_USER"] = email
             pw_env[f"{key}_PASS"] = passwords[key]
             pw_env[f"{key}_ID"] = officer_id
         npx = shutil.which("npx.cmd" if os.name == "nt" else "npx") or "npx"

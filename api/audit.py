@@ -17,7 +17,11 @@ FORBIDDEN_AUDIT_KEYS: frozenset[str] = frozenset(
     {
         "password",
         "password_hash",
+        "current_password",
+        "new_password",
         "passphrase",
+        "email",
+        "raw_email",
         "token",
         "access_token",
         "refresh_token",
@@ -87,6 +91,26 @@ def hash_client_ip(ip: str, secret: str) -> str:
     """Compute keyed HMAC-SHA256 digest prefix of client IP so raw IPs stay out of audit_log."""
     key = secret.encode("utf-8") if secret else b"lendsense-audit-ip-fallback"
     return hmac.new(key, ip.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
+def hash_pii_identifier(
+    value: str,
+    *,
+    audit_pii_key: str = "",
+    jwt_secret: str = "",
+) -> str:
+    """Compute keyed HMAC-SHA256 digest prefix of normalized PII (e.g. email) for audit_log."""
+    if audit_pii_key.strip():
+        key = audit_pii_key.strip().encode("utf-8")
+    elif jwt_secret:
+        key = hmac.new(
+            jwt_secret.encode("utf-8"),
+            b"lendsense-audit-pii-v1",
+            hashlib.sha256,
+        ).digest()
+    else:
+        key = b"lendsense-audit-pii-fallback"
+    return hmac.new(key, value.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
 
 
 def canonical_audit_json(data: dict[str, Any]) -> str:

@@ -98,3 +98,12 @@ Roles allowed: `officer`, `senior_officer`, `admin`. Enforcement lives centrally
 3. **Private Release Artifact Fetch (`api/artifacts_fetch.py`):**
    - When `ARTIFACTS_SOURCE=github_release`, missing/unverified artifacts are fetched from a private GitHub Release at startup using `ARTIFACTS_GITHUB_TOKEN` (never logged or included in exceptions), verified against the **committed** `artifacts/manifest.json` (never a downloaded manifest), and `Authorization` is stripped on cross-host `302` redirects before downloading from GitHub's asset CDN.
 4. **Secret Redaction:** `API_GATEWAY_KEY` and `ARTIFACTS_GITHUB_TOKEN` are registered in `scrub_sensitive_text()` (`api/errors.py`).
+
+---
+
+## P1 Email Authentication & Password Policy
+
+- **Email Login (`api/security.py`, `api/main.py`):** Officer login uses normalized email (Unicode NFKC, trimmed, lowercased, max 254 chars, control-char/whitespace rejected, conservative regex). Lockout counters and per-email rate-limit buckets (`login_email:<norm_email>`) key on normalized email. Unknown email, wrong password, and inactive account all return the same `401` message with dummy-scrypt timing equalization.
+- **Audit Log PII Protection (`api/audit.py`):** Raw emails are forbidden in `audit_log` (`FORBIDDEN_AUDIT_KEYS` includes `email`, `raw_email`). Auth events record `officer_id` and `email_hmac` (keyed HMAC-SHA256 via `AUDIT_PII_KEY` or domain-separated `JWT_SECRET`).
+- **Configurable Password Policy (`PASSWORD_MIN_LENGTH=8`, `PASSWORD_MAX_LENGTH=12`, `PASSWORD_REQUIRE_UPPERCASE=true`, `PASSWORD_REQUIRE_SPECIAL=true`, `PASSWORD_DENYLIST_ENABLED=true`):** Enforced only at password creation/change/reset (returns machine codes `too_short`, `too_long`, `missing_uppercase`, `missing_special`, `common_password` without echoing passwords); login accepts up to `128` chars so legacy accounts are not locked out.
+- **NIST SP 800-63B Note on Max Length 12:** Capping passwords at `12` characters is a weak security choice relative to NIST SP 800-63B, which recommends allowing passphrases of at least `64` characters and avoiding composition rules that encourage predictable substitutions while blocking known-breached passwords. The `8–12` default here is explicitly configurable via `PASSWORD_MIN_LENGTH` and `PASSWORD_MAX_LENGTH` (up to `128`) so deployments can raise the ceiling without code changes.

@@ -44,7 +44,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const parsedInput = LoginRequestSchema.safeParse(rawBody);
   if (!parsedInput.success) {
     return NextResponse.json(
-      buildSafeErrorEnvelope("validation_error", "Username and password are required.", reqId),
+      buildSafeErrorEnvelope("validation_error", "Valid email and password are required.", reqId),
       {
         status: 422,
         headers: { "X-Request-ID": reqId, "Cache-Control": "no-store" },
@@ -95,7 +95,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const expiresAt = new Date(Date.now() + up.expires_in * 1000).toISOString();
   const safeBody = BffSessionResponseSchema.parse({
     officerId: up.officer_id,
+    email: up.email,
+    fullName: up.full_name,
     role: up.role,
+    mustChangePassword: up.must_change_password,
     expiresAt,
   });
 

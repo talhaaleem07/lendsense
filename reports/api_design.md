@@ -210,3 +210,13 @@ Both are derived from the graph output already persisted; the risk probability f
   - `GET /admin/metrics`: per-process ring buffer (last `2000` non-`/health` requests) returning route-template `count`, `error_rate`, `p50_ms`/`p95_ms`/`p99_ms`, `rate_limited_429_count`, `resident_memory_mb` (Linux `/proc/self/status`), and `score_run` node/total timing percentiles.
   - `GET /admin/drift`: computes Population Stability Index (PSI) across `15` mapped numeric inputs + `calibrated_probability` against `drift_reference.json` using Policy `R-11.1` (`watch >= 0.10`, `alert >= 0.25`) with `DRIFT_MIN_SAMPLES` (default `20`).
 - **Offline Drift CLI (`python -m api.manage drift-report`):** Evaluates `100` demo applicants from `demo/applications.json` and writes `reports/drift_demo.md`.
+
+---
+
+## P1 Email Auth & Password Lifecycle Endpoints
+
+- `POST /auth/login`: Accepts `{email, password}` (`extra="forbid"`, `username` removed -> `422`). Returns `LoginResponse` with `email`, `full_name`, `role`, `must_change_password`.
+- `GET /auth/password-policy`: Public endpoint returning `{min_length, max_length, require_uppercase, require_special, denylist_enabled, special_chars}` matching `web/src/lib/password-policy.ts`.
+- `GET /auth/me`: Returns `OfficerProfile` (`officer_id`, `email`, `full_name`, `role`, `active`, `must_change_password`, `last_login_at`, `password_changed_at`).
+- `POST /auth/change-password`: Authenticated; verifies `current_password`, enforces `PasswordPolicyConfig` on `new_password` (422 with machine code on failure), updates `password_changed_at`, revokes the current JWT `jti`, and appends `password_changed` to `audit_log`.
+- **CLI (`python -m api.manage`):** `create-officer --email --full-name --role`, `set-officer-email --officer-id --email`, `reset-password --email`, `deactivate-officer --email`, `list-officers` (emails/roles, no hashes).

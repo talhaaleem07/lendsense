@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from api.security import LOGIN_MAX_PASSWORD_LEN, normalize_and_validate_email
+
 ApplicationStatus = Literal[
     "received",
     "document_uploaded",
@@ -101,18 +103,18 @@ class StrictSchema(BaseModel):
 class LoginRequest(StrictSchema):
     """Officer login credentials."""
 
-    username: str
+    email: str
     password: str
 
-    @field_validator("username", mode="before")
+    @field_validator("email", mode="before")
     @classmethod
-    def _validate_username(cls, v: Any) -> str:
-        return sanitize_string(v, field_name="username", min_length=1, max_length=64)
+    def _validate_email(cls, v: Any) -> str:
+        return normalize_and_validate_email(v)
 
     @field_validator("password", mode="before")
     @classmethod
     def _validate_password(cls, v: Any) -> str:
-        if not isinstance(v, str) or not v or len(v) > 128 or "\x00" in v:
+        if not isinstance(v, str) or not v or len(v) > LOGIN_MAX_PASSWORD_LEN or "\x00" in v:
             raise ValueError("Invalid password input.")
         return v
 
@@ -124,18 +126,63 @@ class LoginResponse(StrictSchema):
     token_type: Literal["Bearer"] = "Bearer"
     expires_in: int
     officer_id: str
-    username: str
+    email: str
+    full_name: str
     role: OfficerRole
+    must_change_password: bool = False
 
 
 class OfficerProfile(StrictSchema):
     """Authenticated caller identity returned by GET /auth/me."""
 
     officer_id: str
-    username: str
+    email: str
+    full_name: str
     role: OfficerRole
     active: bool
+    must_change_password: bool = False
     last_login_at: str | None = None
+    password_changed_at: str | None = None
+
+
+class PasswordPolicyResponse(StrictSchema):
+    """Public password creation/change policy rules and allowed special characters."""
+
+    min_length: int
+    max_length: int
+    require_uppercase: bool
+    require_special: bool
+    denylist_enabled: bool
+    special_chars: str
+
+
+class ChangePasswordRequest(StrictSchema):
+    """Authenticated officer password-change request."""
+
+    current_password: str
+    new_password: str
+
+    @field_validator("current_password", mode="before")
+    @classmethod
+    def _validate_current_password(cls, v: Any) -> str:
+        if not isinstance(v, str) or not v or len(v) > LOGIN_MAX_PASSWORD_LEN or "\x00" in v:
+            raise ValueError("Invalid password input.")
+        return v
+
+    @field_validator("new_password", mode="before")
+    @classmethod
+    def _validate_new_password_type(cls, v: Any) -> str:
+        if not isinstance(v, str):
+            raise ValueError("new_password must be a string.")
+        return v
+
+
+class ChangePasswordResponse(StrictSchema):
+    """Confirmation of password update and current-session token revocation."""
+
+    changed: bool = True
+    revoked: bool = True
+    password_changed_at: str
 
 
 class LogoutResponse(StrictSchema):

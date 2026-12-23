@@ -39,6 +39,16 @@ services:
         value: "100"
       - key: DRIFT_MIN_SAMPLES
         value: "30"
+      - key: PASSWORD_MIN_LENGTH
+        value: "8"
+      - key: PASSWORD_MAX_LENGTH
+        value: "12"
+      - key: PASSWORD_REQUIRE_UPPERCASE
+        value: "true"
+      - key: PASSWORD_REQUIRE_SPECIAL
+        value: "true"
+      - key: PASSWORD_DENYLIST_ENABLED
+        value: "true"
       - key: WEB_CONCURRENCY
         value: "1"
       - key: ARTIFACTS_GITHUB_REPO

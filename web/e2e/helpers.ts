@@ -46,7 +46,7 @@ export async function shot(page: Page, name: string, opts: { fullPage?: boolean 
 export async function login(page: Page, key: OfficerKey): Promise<void> {
   const c = creds(key);
   await page.goto("/login", { waitUntil: "networkidle" });
-  const userInput = page.getByLabel("Username");
+  const userInput = page.getByLabel("Email");
   const pwInput = page.locator('input[name="password"]');
   await userInput.fill(c.username);
   await pwInput.fill(c.password);

@@ -31,7 +31,7 @@ function LoginFormInner() {
 
   const { triggerWaking, markReady } = useServerStatus();
 
-  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -47,9 +47,13 @@ function LoginFormInner() {
     e.preventDefault();
     if (submitting || lockoutSeconds > 0) return;
 
-    const cleanUser = username.trim();
-    if (!cleanUser || !password) {
-      setFormError("Please enter both your username and password.");
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      setFormError("Please enter both your email and password.");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setFormError("Please enter a valid email address.");
       return;
     }
 
@@ -59,7 +63,7 @@ function LoginFormInner() {
     try {
       const res = await bffRequest("/api/auth/login", {
         method: "POST",
-        body: { username: cleanUser, password },
+        body: { email: cleanEmail, password },
         schema: BffSessionResponseSchema,
         contextCode: "auth_login",
         onUnauthorized: () => {},
@@ -87,7 +91,7 @@ function LoginFormInner() {
           triggerWaking();
           setFormError("The backend server is waking up. Please wait a moment and retry.");
         } else if (err.status === 401 || err.status === 422) {
-          setFormError("Invalid username or password.");
+          setFormError("Invalid email or password.");
         } else {
           setFormError("Unable to sign in right now. Please try again.");
         }
@@ -121,6 +125,14 @@ function LoginFormInner() {
           Your session has expired or been signed out. Please sign in again.
         </div>
       )}
+      {reason === "password_changed" && (
+        <div
+          role="status"
+          className="mb-4 rounded-md border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-950"
+        >
+          Password updated. Please sign in with your new password.
+        </div>
+      )}
 
       <Card>
         <form onSubmit={handleSubmit} noValidate className="space-y-4">
@@ -142,13 +154,13 @@ function LoginFormInner() {
           )}
 
           <Input
-            label="Username"
-            name="username"
-            type="text"
+            label="Email"
+            name="email"
+            type="email"
             autoComplete="username"
             required
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
             disabled={submitting}
           />
 

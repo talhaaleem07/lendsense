@@ -112,7 +112,7 @@ From your laptop (never commit or paste env values):
 ```powershell
 $env:WEB_URL="https://<your-app>.vercel.app"
 $env:API_URL="https://<your-api>.onrender.com"
-$env:CHECK_USERNAME="<test-officer-username>"
+$env:CHECK_EMAIL="<test-officer-email>"
 $env:CHECK_PASSWORD="<test-officer-password>"
 .\.venv\Scripts\python.exe scripts\post_deploy_check.py --write-report
 ```
@@ -138,6 +138,14 @@ $env:CHECK_PASSWORD="<test-officer-password>"
 | `/health` returns `status: "degraded"` | Missing/wrong asset in release `v1` or `ARTIFACTS_GITHUB_TOKEN` expired | Check Render logs for `artifacts_fetch_degraded`; verify release `v1` files & token. |
 | `403 gateway_required` from BFF | `API_GATEWAY_KEY` mismatch between Vercel and Render | Re-copy `API_GATEWAY_KEY` to both and redeploy. |
 | `429` login lockout for all users | `REQUIRE_GATEWAY_KEY` false or `X-Client-IP` not trusted | Confirm `REQUIRE_GATEWAY_KEY=true` on Render and Vercel BFF sends `X-Client-IP`. |
+
+---
+
+## 12. P1 Email Auth Stepwise Rollout
+
+1. **Apply additive migration `003_email_auth.sql`** to `app` schema (`python -m api.manage migrate`).
+2. **Assign emails to existing accounts** before deploying the new API (`python -m api.manage set-officer-email --officer-id <ID> --email <EMAIL>` for `officer1`, `officer2`, `senior1`, `senior2`, `admin1`; verify with `python -m api.manage list-officers`).
+3. **Deploy Render API and Vercel Web together** (ensuring `PASSWORD_MIN_LENGTH=8`, `PASSWORD_MAX_LENGTH=12`, `PASSWORD_REQUIRE_UPPERCASE=true`, `PASSWORD_REQUIRE_SPECIAL=true`, `PASSWORD_DENYLIST_ENABLED=true` are set in Render).
 | Neon connection error / timeout | Neon free-tier compute auto-suspended | Retry after 3–5 s; verify pooled (`-pooler`) `DATABASE_URL`. |
 | Gemini `429` / template fallback | Free-tier Gemini quota hit | Template memo fallback still completes scoring cleanly. |
 | CSP script error in browser | Missing nonce on custom script | Verify `web/src/proxy.ts` is active and no inline `<script>` lacks `nonce`. |

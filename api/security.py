@@ -9,9 +9,11 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import os
+import re
 import threading
 import time
 from typing import Any, Callable, Iterable
+import unicodedata
 import uuid
 
 import jwt
@@ -25,8 +27,66 @@ SCRYPT_P = 1
 SCRYPT_KEYLEN = 32
 SCRYPT_SALT_LEN = 16
 SCRYPT_MAXMEM = 32 * 1024 * 1024
-MIN_PASSWORD_LEN = 12
-MAX_PASSWORD_LEN = 128
+PASSWORD_MIN_LENGTH = 8
+PASSWORD_MAX_LENGTH = 12
+PASSWORD_REQUIRE_UPPERCASE = True
+PASSWORD_REQUIRE_SPECIAL = True
+PASSWORD_DENYLIST_ENABLED = True
+LOGIN_MAX_PASSWORD_LEN = 128
+# Backward-compatible aliases (use PasswordPolicyConfig for runtime enforcement)
+MIN_PASSWORD_LEN = PASSWORD_MIN_LENGTH
+MAX_PASSWORD_LEN = LOGIN_MAX_PASSWORD_LEN
+
+# All printable ASCII punctuation characters defined in one place
+PASSWORD_SPECIAL_CHARS = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+_PASSWORD_SPECIAL_SET = frozenset(PASSWORD_SPECIAL_CHARS)
+_EMAIL_MAX_LENGTH = 254
+_EMAIL_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_EMAIL_RE = re.compile(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+)
+
+# Built-in denylist of ~200 common passwords (stored lowercase; checked case-insensitively)
+COMMON_PASSWORD_DENYLIST: frozenset[str] = frozenset(
+    {
+        "123456", "1234567", "12345678", "123456789", "1234567890", "0123456789",
+        "11111111", "22222222", "33333333", "44444444", "55555555", "66666666",
+        "77777777", "88888888", "99999999", "00000000", "12341234", "12344321",
+        "87654321", "987654321", "password", "password1", "password12", "password123",
+        "password!", "password1!", "password@1", "password#1", "p@ssword", "p@ssw0rd",
+        "p@ssword1", "p@ssw0rd1", "passw0rd", "passw0rd!", "pass1234", "pass1234!",
+        "qwerty", "qwertyui", "qwerty123", "qwerty123!", "qwerty!1", "qwert123",
+        "1q2w3e4r", "1q2w3e4r5t", "1qaz2wsx", "1qaz@wsx", "zaq12wsx", "asdfghjk",
+        "asdf1234", "zxcvbnm1", "admin123", "admin123!", "admin@123", "admin!123",
+        "admin#123", "administrator", "root1234", "toor1234", "welcome1", "welcome1!",
+        "welcome@1", "welcome12", "welcome123", "letmein1", "letmein!", "changeme",
+        "changeme1", "changeme!", "default1", "trustno1", "monkey12", "dragon12",
+        "baseball", "football", "iloveyou", "sunshine", "princess", "superman",
+        "batman12", "master12", "michael1", "jordan23", "charlie1", "jessica1",
+        "jennifer", "ashley12", "daniel12", "matthew1", "andrew12", "robert12",
+        "thomas12", "anthony1", "william1", "joshua12", "george12", "joseph12",
+        "summer12", "summer2024", "summer2025", "summer2026", "winter12", "winter2025",
+        "winter2026", "spring12", "autumn12", "january1", "february", "november",
+        "december", "pakistan", "pakistan1", "karachi1", "lahore12", "islamabad",
+        "lendsense", "lendsense1", "lendsense!", "officer1", "officer1!", "senior1!",
+        "underwriter", "finance1", "banking1", "credit12", "loan1234", "test1234",
+        "test1234!", "test@123", "testing1", "testing!", "demo1234", "demo1234!",
+        "demo@123", "sample12", "guest123", "user1234", "user@123", "login123",
+        "signin12", "secret12", "secret!1", "private1", "access12", "security",
+        "system12", "server12", "oracle12", "postgres", "database", "company1",
+        "office12", "business", "manager1", "director", "platinum", "diamond1",
+        "emerald1", "sapphire", "freedom1", "victory1", "success1", "phoenix1",
+        "thunder1", "rainbow1", "starwars", "avengers", "metallica", "nirvana1",
+        "chelsea1", "arsenal1", "liverpool", "barcelona", "madrid12", "cricket1",
+        "abcd1234", "abc12345", "abcdef12", "abcdefgh", "a1b2c3d4", "aa123456",
+        "pass@123", "pass!123", "pwd12345", "temp1234", "temp1234!", "temp@123",
+        "newpass1", "newpass!", "reset123", "reset!12", "init1234", "setup123",
+        "qwerty@1", "hello123", "hello!12", "world123", "happy123", "lucky123",
+        "golden12", "silver12", "coffee12", "google12", "github12", "vercel12",
+    }
+)
 
 JWT_ALGORITHM = "HS256"
 JWT_ISSUER = "lendsense-api"
@@ -53,20 +113,89 @@ class ForbiddenError(APIError):
     code = "forbidden"
 
 
-def validate_password_policy(password: str) -> str:
-    """Validate password length and control-character constraints."""
-    if not isinstance(password, str) or "\x00" in password:
-        raise ValueError("Invalid password format.")
-    if len(password) < MIN_PASSWORD_LEN:
-        raise ValueError(f"Password must be at least {MIN_PASSWORD_LEN} characters long.")
-    if len(password) > MAX_PASSWORD_LEN:
-        raise ValueError(f"Password must not exceed {MAX_PASSWORD_LEN} characters.")
+class PasswordPolicyViolation(ValueError):
+    """Password policy violation carrying a machine-readable error code."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class PasswordPolicyConfig:
+    """Configurable password creation/change policy."""
+
+    min_length: int = PASSWORD_MIN_LENGTH
+    max_length: int = PASSWORD_MAX_LENGTH
+    require_uppercase: bool = PASSWORD_REQUIRE_UPPERCASE
+    require_special: bool = PASSWORD_REQUIRE_SPECIAL
+    denylist_enabled: bool = PASSWORD_DENYLIST_ENABLED
+    special_chars: str = PASSWORD_SPECIAL_CHARS
+
+
+def normalize_and_validate_email(raw: Any) -> str:
+    """Normalize (NFKC, trim, lowercase) and validate an officer email address."""
+    if not isinstance(raw, str):
+        raise ValueError("Email must be a string.")
+    if _EMAIL_CONTROL_RE.search(raw):
+        raise ValueError("Email must not contain control characters.")
+    normalized = unicodedata.normalize("NFKC", raw).strip().lower()
+    if not normalized:
+        raise ValueError("Email is required.")
+    if len(normalized) > _EMAIL_MAX_LENGTH:
+        raise ValueError(f"Email must not exceed {_EMAIL_MAX_LENGTH} characters.")
+    if any(ch.isspace() for ch in normalized):
+        raise ValueError("Email must not contain whitespace.")
+    if normalized.count("@") != 1:
+        raise ValueError("Invalid email address format.")
+    local_part, domain_part = normalized.split("@", 1)
+    if not local_part or len(local_part) > 64 or ".." in local_part or ".." in domain_part:
+        raise ValueError("Invalid email address format.")
+    if not _EMAIL_RE.fullmatch(normalized):
+        raise ValueError("Invalid email address format.")
+    return normalized
+
+
+def validate_password_policy(
+    password: str,
+    *,
+    policy: PasswordPolicyConfig | None = None,
+) -> str:
+    """Validate password creation/change rules without echoing the password."""
+    cfg = policy or PasswordPolicyConfig()
+    if not isinstance(password, str) or "\x00" in password or any(ord(ch) < 32 or ord(ch) == 127 for ch in password):
+        raise PasswordPolicyViolation("invalid_format", "Invalid password format.")
+    if len(password) < cfg.min_length:
+        raise PasswordPolicyViolation(
+            "too_short",
+            f"Password must be at least {cfg.min_length} characters long.",
+        )
+    if len(password) > cfg.max_length:
+        raise PasswordPolicyViolation(
+            "too_long",
+            f"Password must not exceed {cfg.max_length} characters.",
+        )
+    if cfg.require_uppercase and not any("A" <= ch <= "Z" for ch in password):
+        raise PasswordPolicyViolation(
+            "missing_uppercase",
+            "Password must include at least one uppercase letter (A-Z).",
+        )
+    special_set = frozenset(cfg.special_chars) if cfg.special_chars != PASSWORD_SPECIAL_CHARS else _PASSWORD_SPECIAL_SET
+    if cfg.require_special and not any(ch in special_set for ch in password):
+        raise PasswordPolicyViolation(
+            "missing_special",
+            "Password must include at least one special character.",
+        )
+    if cfg.denylist_enabled and password.lower() in COMMON_PASSWORD_DENYLIST:
+        raise PasswordPolicyViolation(
+            "common_password",
+            "Password is too common; choose a less predictable password.",
+        )
     return password
 
 
-def hash_password(password: str) -> str:
-    """Hash password with hashlib.scrypt (N=2^14, r=8, p=1, 16-byte random salt)."""
-    validate_password_policy(password)
+def _hash_password_raw(password: str) -> str:
     salt = os.urandom(SCRYPT_SALT_LEN)
     dk = hashlib.scrypt(
         password.encode("utf-8"),
@@ -82,11 +211,17 @@ def hash_password(password: str) -> str:
     return f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${salt_b64}${dk_b64}"
 
 
+def hash_password(password: str, *, policy: PasswordPolicyConfig | None = None) -> str:
+    """Hash password with hashlib.scrypt (N=2^14, r=8, p=1, 16-byte random salt)."""
+    validate_password_policy(password, policy=policy)
+    return _hash_password_raw(password)
+
+
 def verify_password(password: str, stored_hash: str) -> bool:
     """Verify password against self-describing scrypt hash in constant time."""
     if not isinstance(password, str) or not isinstance(stored_hash, str):
         return False
-    if "\x00" in password or len(password) > MAX_PASSWORD_LEN:
+    if "\x00" in password or len(password) > LOGIN_MAX_PASSWORD_LEN:
         return False
     parts = stored_hash.split("$")
     if len(parts) != 6 or parts[0] != "scrypt":
@@ -116,12 +251,12 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(computed, expected_dk)
 
 
-_DUMMY_SCRYPT_HASH = hash_password("lendsense-dummy-timing-equalizer-2026")
+_DUMMY_SCRYPT_HASH = _hash_password_raw("lendsense-dummy-timing-equalizer-2026")
 
 
 def dummy_password_verify(password: str) -> bool:
-    """Run constant-cost scrypt verification for unknown usernames to prevent timing leaks."""
-    verify_password(password if len(password) <= MAX_PASSWORD_LEN else "x" * 16, _DUMMY_SCRYPT_HASH)
+    """Run constant-cost scrypt verification for unknown emails to prevent timing leaks."""
+    verify_password(password if len(password) <= LOGIN_MAX_PASSWORD_LEN else "x" * 16, _DUMMY_SCRYPT_HASH)
     return False
 
 
@@ -259,7 +394,8 @@ class AuthenticatedOfficer:
     """Authenticated caller identity extracted from a validated JWT and DB officer record."""
 
     officer_id: str
-    username: str
+    email: str
+    full_name: str
     role: str
     jti: str
     exp: int

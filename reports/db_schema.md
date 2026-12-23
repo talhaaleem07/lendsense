@@ -209,3 +209,11 @@ Free-tier PaaS hosts wipe container filesystems on restarts, deploys, and horizo
 | `drift_observations` | Per-scoring feature & calibrated probability snapshots for PSI drift (`GET /admin/drift`) | `id TEXT PRIMARY KEY`, `application_id TEXT NOT NULL REFERENCES {SCHEMA}.applications(id) ON DELETE CASCADE`, `calibrated_probability DOUBLE PRECISION NOT NULL CHECK (calibrated_probability >= 0.0 AND calibrated_probability <= 1.0)`, `zone TEXT NOT NULL CHECK (zone IN ('low', 'medium', 'high'))`, `features JSONB NOT NULL` | `idx_{SCHEMA}_drift_obs_created ON (created_at DESC)` |
 
 - `purge_demo_records()` deletes `drift_observations` (cascading or directly) when clearing demo applications, while **preserving `daily_usage`** so resetting demo data cannot bypass the daily LLM quota.
+
+---
+
+## P1 Migration `003_email_auth.sql` (Additive)
+
+- Adds to `{SCHEMA}.officers`: `email TEXT`, `full_name TEXT NOT NULL DEFAULT ''`, `must_change_password BOOLEAN NOT NULL DEFAULT FALSE`, `password_changed_at TIMESTAMPTZ`.
+- Drops `NOT NULL` on deprecated `username` (kept nullable for backward-compatible rollout; no login by username).
+- Creates partial unique index `idx_{SCHEMA}_officers_email_lower ON {SCHEMA}.officers (lower(email)) WHERE email IS NOT NULL`.

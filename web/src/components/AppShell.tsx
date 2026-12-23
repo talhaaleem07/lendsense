@@ -136,8 +136,16 @@ export function AppShell({
 
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="flex items-center gap-2 text-xs text-slate-700">
-              <span className="font-medium text-slate-900">{officer.username}</span>
+              <span className="font-medium text-slate-900">
+                {officer.full_name ? officer.full_name : officer.email}
+              </span>
               <Badge tone="info">{officer.role.replace("_", " ")}</Badge>
+              <Link
+                href="/account/password"
+                className="rounded px-2 py-1 text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+              >
+                Password
+              </Link>
             </div>
             <Button
               variant="secondary"

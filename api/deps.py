@@ -571,7 +571,8 @@ def get_current_officer(
     request.state.officer_role = officer.role
     return AuthenticatedOfficer(
         officer_id=officer.id,
-        username=officer.username,
+        email=officer.email,
+        full_name=officer.full_name,
         role=officer.role,
         jti=claims.jti,
         exp=claims.exp,

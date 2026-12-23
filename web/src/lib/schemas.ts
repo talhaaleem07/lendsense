@@ -246,7 +246,7 @@ export const ErrorResponseSchema = z.object({
 export type ErrorResponse = z.infer<typeof ErrorResponseSchema>;
 
 export const LoginRequestSchema = z.object({
-  username: z.string().trim().min(1, "Username is required.").max(64),
+  email: z.string().trim().email("Enter a valid email address.").max(254),
   password: z.string().min(1, "Password is required.").max(128),
 });
 
@@ -256,26 +256,45 @@ export const UpstreamLoginResponseSchema = z.object({
   token_type: z.literal("Bearer"),
   expires_in: z.number().int().positive(),
   officer_id: z.string(),
-  username: z.string(),
+  email: z.string().email(),
+  full_name: z.string(),
   role: z.enum(OFFICER_ROLE_VALUES),
+  must_change_password: z.boolean().optional().default(false),
 });
 
 // Browser-safe login response from BFF (no token)
 export const BffSessionResponseSchema = z.object({
   officerId: z.string(),
+  email: z.string(),
+  fullName: z.string(),
   role: z.enum(OFFICER_ROLE_VALUES),
+  mustChangePassword: z.boolean().optional().default(false),
   expiresAt: z.string(),
 });
 export type BffSessionResponse = z.infer<typeof BffSessionResponseSchema>;
 
 export const OfficerProfileSchema = z.object({
   officer_id: z.string(),
-  username: z.string(),
+  email: z.string().email(),
+  full_name: z.string(),
   role: z.enum(OFFICER_ROLE_VALUES),
   active: z.boolean(),
+  must_change_password: z.boolean().optional().default(false),
   last_login_at: z.string().nullable().optional(),
+  password_changed_at: z.string().nullable().optional(),
 });
 export type OfficerProfile = z.infer<typeof OfficerProfileSchema>;
+
+export const ChangePasswordRequestSchema = z.object({
+  current_password: z.string().min(1).max(128),
+  new_password: z.string().min(1).max(128),
+});
+
+export const ChangePasswordResponseSchema = z.object({
+  changed: z.boolean(),
+  revoked: z.boolean(),
+  password_changed_at: z.string(),
+});
 
 export const DocumentMetadataSchema = z.object({
   document_id: z.string(),
