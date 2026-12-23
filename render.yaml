@@ -67,3 +67,11 @@ services:
         sync: false
       - key: ARTIFACTS_GITHUB_TOKEN
         sync: false
+      - key: AUDIT_PII_KEY
+        sync: false
+      - key: DOCUMENT_ENCRYPTION_KEY
+        sync: false
+      - key: DOCUMENT_ENCRYPTION_KEY_ID
+        sync: false
+      - key: DOCUMENT_ENCRYPTION_KEYRING
+        sync: false

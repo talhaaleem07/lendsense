@@ -107,6 +107,7 @@ class ApplicationRecord:
     created_at: str
     updated_at: str
     created_by: str = "system"
+    assigned_to: str | None = None
     active_thread_id: str | None = None
     seq: int = 0
 
@@ -164,6 +165,10 @@ class DocumentRecord:
     uploaded_at: str
     content: bytes = b""
     uploaded_by: str = "system"
+    enc_key_id: str | None = None
+    enc_nonce: bytes | None = None
+    enc_tag: bytes | None = None
+    content_purged_at: str | None = None
 
 
 @dataclass
@@ -180,6 +185,10 @@ class ScoreRecord:
     scored_at: str
     document_id: str = ""
     thresholds: dict[str, Any] | None = None
+    input_coverage: float | None = None
+    score_status: str = "scored"
+    raw_probability: float | None = None
+    calibrated_probability: float | None = None
 
 
 @dataclass
@@ -290,7 +299,22 @@ class Repository(Protocol):
         status: str | None = None,
         limit: int = 20,
         offset: int = 0,
+        visible_to_officer_id: str | None = None,
     ) -> tuple[list[ApplicationListRow], int]:
+        ...
+
+    def assign_application(self, application_id: str, assigned_to: str | None) -> ApplicationRecord:
+        ...
+
+    def delete_document_version(self, application_id: str, version: int) -> DocumentRecord:
+        ...
+
+    def delete_application(self, application_id: str) -> ApplicationRecord:
+        ...
+
+    def purge_expired_documents(
+        self, *, older_than: datetime, now: datetime
+    ) -> list[tuple[str, str, int]]:
         ...
 
     def add_document(self, application_id: str, doc: DocumentRecord) -> DocumentRecord:
@@ -587,8 +611,21 @@ class InMemoryRepository:
         status: str | None = None,
         limit: int = 20,
         offset: int = 0,
+        visible_to_officer_id: str | None = None,
     ) -> tuple[list[ApplicationListRow], int]:
-        records, total = self.list_applications(status=status, limit=limit, offset=offset)
+        with self._lock:
+            items = list(self._apps.values())
+            if status is not None:
+                items = [a for a in items if a.status == status]
+            if visible_to_officer_id is not None:
+                items = [
+                    a
+                    for a in items
+                    if a.created_by == visible_to_officer_id or a.assigned_to == visible_to_officer_id
+                ]
+            items.sort(key=lambda a: (a.created_at, a.seq), reverse=True)
+            total = len(items)
+            records = [replace(a, model_inputs=dict(a.model_inputs)) for a in items[offset : offset + limit]]
         out: list[ApplicationListRow] = []
         with self._lock:
             for rec in records:
@@ -641,6 +678,56 @@ class InMemoryRepository:
         with self._lock:
             docs = self._docs.get(application_id) or []
             return [replace(d) for d in docs]
+
+    def assign_application(self, application_id: str, assigned_to: str | None) -> ApplicationRecord:
+        with self._lock:
+            app = self._apps.get(application_id)
+            if app is None:
+                raise NotFoundError(f"Application {application_id!r} not found.")
+            app.assigned_to = assigned_to
+            app.updated_at = utc_now_iso()
+            return replace(app)
+
+    def delete_document_version(self, application_id: str, version: int) -> DocumentRecord:
+        with self._lock:
+            docs = self._docs.get(application_id) or []
+            for idx, d in enumerate(docs):
+                if d.version == version:
+                    removed = docs.pop(idx)
+                    return replace(removed)
+            raise NotFoundError(f"Document v{version} for {application_id!r} not found.")
+
+    def delete_application(self, application_id: str) -> ApplicationRecord:
+        with self._lock:
+            app = self._apps.pop(application_id, None)
+            if app is None:
+                raise NotFoundError(f"Application {application_id!r} not found.")
+            self._docs.pop(application_id, None)
+            self._scores.pop(application_id, None)
+            self._decisions.pop(application_id, None)
+            self._drift_obs = [d for d in self._drift_obs if d.application_id != application_id]
+            return replace(app)
+
+    def purge_expired_documents(
+        self, *, older_than: datetime, now: datetime
+    ) -> list[tuple[str, str, int]]:
+        cutoff = _as_utc_dt(older_than) or utc_now_dt()
+        now_iso = (_as_utc_dt(now) or utc_now_dt()).isoformat()
+        purged: list[tuple[str, str, int]] = []
+        with self._lock:
+            for app_id, docs in self._docs.items():
+                for d in docs:
+                    if d.content_purged_at is not None:
+                        continue
+                    up_dt = _as_utc_dt(d.uploaded_at)
+                    if up_dt is not None and up_dt < cutoff:
+                        d.content = b""
+                        d.enc_key_id = None
+                        d.enc_nonce = None
+                        d.enc_tag = None
+                        d.content_purged_at = now_iso
+                        purged.append((d.document_id, app_id, d.version))
+        return purged
 
     def claim_for_scoring(
         self,
@@ -1003,6 +1090,7 @@ class SqliteRepository:
                     model_inputs_json TEXT NOT NULL,
                     client_reference TEXT,
                     created_by TEXT NOT NULL DEFAULT 'system',
+                    assigned_to TEXT,
                     active_thread_id TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -1024,6 +1112,10 @@ class SqliteRepository:
                     content BLOB NOT NULL,
                     uploaded_by TEXT NOT NULL DEFAULT 'system',
                     uploaded_at TEXT NOT NULL,
+                    enc_key_id TEXT,
+                    enc_nonce BLOB,
+                    enc_tag BLOB,
+                    content_purged_at TEXT,
                     UNIQUE (application_id, version),
                     FOREIGN KEY (application_id) REFERENCES applications (application_id)
                 );
@@ -1043,6 +1135,8 @@ class SqliteRepository:
                     model_hash TEXT NOT NULL,
                     policy_version TEXT NOT NULL,
                     thresholds_json TEXT NOT NULL DEFAULT '{}',
+                    input_coverage REAL,
+                    score_status TEXT NOT NULL DEFAULT 'scored',
                     scored_at TEXT NOT NULL,
                     FOREIGN KEY (application_id) REFERENCES applications (application_id)
                 );
@@ -1143,6 +1237,7 @@ class SqliteRepository:
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             created_by=row["created_by"],
+            assigned_to=row["assigned_to"],
             active_thread_id=row["active_thread_id"],
             seq=int(row["seq"]),
         )
@@ -1162,6 +1257,10 @@ class SqliteRepository:
             uploaded_at=row["uploaded_at"],
             content=bytes(row["content"]),
             uploaded_by=row["uploaded_by"],
+            enc_key_id=row["enc_key_id"],
+            enc_nonce=bytes(row["enc_nonce"]) if row["enc_nonce"] is not None else None,
+            enc_tag=bytes(row["enc_tag"]) if row["enc_tag"] is not None else None,
+            content_purged_at=row["content_purged_at"],
         )
 
     @staticmethod
@@ -1179,6 +1278,8 @@ class SqliteRepository:
             scored_at=row["scored_at"],
             document_id=row["document_id"],
             thresholds=json.loads(row["thresholds_json"]) if row["thresholds_json"] else None,
+            input_coverage=row["input_coverage"],
+            score_status=row["score_status"] or "scored",
         )
 
     @staticmethod
@@ -1505,17 +1606,23 @@ class SqliteRepository:
         status: str | None = None,
         limit: int = 20,
         offset: int = 0,
+        visible_to_officer_id: str | None = None,
     ) -> tuple[list[ApplicationListRow], int]:
         with self._lock:
-            where_sql = "WHERE a.status = ?" if status is not None else ""
-            count_params: tuple[Any, ...] = (status,) if status is not None else ()
+            clauses: list[str] = []
+            params: list[Any] = []
+            if status is not None:
+                clauses.append("a.status = ?")
+                params.append(status)
+            if visible_to_officer_id is not None:
+                clauses.append("(a.created_by = ? OR a.assigned_to = ?)")
+                params.extend([visible_to_officer_id, visible_to_officer_id])
+            where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
             total_row = self._conn.execute(
                 f"SELECT COUNT(*) FROM applications a {where_sql}",
-                count_params,
+                tuple(params),
             ).fetchone()
-            query_params: tuple[Any, ...] = (
-                (status, limit, offset) if status is not None else (limit, offset)
-            )
+            query_params = tuple([*params, limit, offset])
             rows = self._conn.execute(
                 f"""
                 SELECT a.*,
@@ -1574,8 +1681,8 @@ class SqliteRepository:
                 INSERT INTO documents (
                     document_id, application_id, version, original_filename,
                     content_type, size_bytes, sha256, page_count, demo_marker_verified,
-                    content, uploaded_by, uploaded_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    content, uploaded_by, uploaded_at, enc_key_id, enc_nonce, enc_tag, content_purged_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     stored.document_id,
@@ -1590,6 +1697,10 @@ class SqliteRepository:
                     sqlite3.Binary(stored.content),
                     stored.uploaded_by,
                     stored.uploaded_at,
+                    stored.enc_key_id,
+                    sqlite3.Binary(stored.enc_nonce) if stored.enc_nonce is not None else None,
+                    sqlite3.Binary(stored.enc_tag) if stored.enc_tag is not None else None,
+                    stored.content_purged_at,
                 ),
             )
             self._conn.execute(
@@ -1631,6 +1742,80 @@ class SqliteRepository:
                 (application_id,),
             ).fetchall()
             return [self._row_to_doc(r) for r in rows]
+
+    def assign_application(self, application_id: str, assigned_to: str | None) -> ApplicationRecord:
+        now_iso = utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE applications SET assigned_to = ?, updated_at = ? WHERE application_id = ?",
+                (assigned_to, now_iso, application_id),
+            )
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise NotFoundError(f"Application {application_id!r} not found.")
+            row = self._conn.execute(
+                "SELECT * FROM applications WHERE application_id = ?",
+                (application_id,),
+            ).fetchone()
+            return self._row_to_app(row)
+
+    def delete_document_version(self, application_id: str, version: int) -> DocumentRecord:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM documents WHERE application_id = ? AND version = ?",
+                (application_id, version),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Document v{version} for {application_id!r} not found.")
+            rec = self._row_to_doc(row)
+            self._conn.execute(
+                "DELETE FROM documents WHERE application_id = ? AND version = ?",
+                (application_id, version),
+            )
+            self._conn.commit()
+            return rec
+
+    def delete_application(self, application_id: str) -> ApplicationRecord:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM applications WHERE application_id = ?",
+                (application_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Application {application_id!r} not found.")
+            rec = self._row_to_app(row)
+            self._conn.execute("DELETE FROM drift_observations WHERE application_id = ?", (application_id,))
+            self._conn.execute("DELETE FROM decisions WHERE application_id = ?", (application_id,))
+            self._conn.execute("DELETE FROM scores WHERE application_id = ?", (application_id,))
+            self._conn.execute("DELETE FROM documents WHERE application_id = ?", (application_id,))
+            self._conn.execute("DELETE FROM applications WHERE application_id = ?", (application_id,))
+            self._conn.commit()
+            return rec
+
+    def purge_expired_documents(
+        self, *, older_than: datetime, now: datetime
+    ) -> list[tuple[str, str, int]]:
+        cutoff = _as_utc_dt(older_than) or utc_now_dt()
+        now_iso = (_as_utc_dt(now) or utc_now_dt()).isoformat()
+        purged: list[tuple[str, str, int]] = []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT document_id, application_id, version, uploaded_at FROM documents WHERE content_purged_at IS NULL"
+            ).fetchall()
+            for r in rows:
+                up_dt = _as_utc_dt(r["uploaded_at"])
+                if up_dt is not None and up_dt < cutoff:
+                    self._conn.execute(
+                        """
+                        UPDATE documents
+                        SET content = ?, enc_key_id = NULL, enc_nonce = NULL, enc_tag = NULL, content_purged_at = ?
+                        WHERE document_id = ?
+                        """,
+                        (sqlite3.Binary(b""), now_iso, r["document_id"]),
+                    )
+                    purged.append((str(r["document_id"]), str(r["application_id"]), int(r["version"])))
+            self._conn.commit()
+        return purged
 
     def claim_for_scoring(
         self,
@@ -1878,8 +2063,8 @@ class SqliteRepository:
                 INSERT INTO scores (
                     score_id, application_id, document_id, document_version, document_sha256,
                     graph_thread_id, is_current, payload_json, model_hash,
-                    policy_version, thresholds_json, scored_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+                    policy_version, thresholds_json, input_coverage, score_status, scored_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     score.score_id,
@@ -1892,6 +2077,8 @@ class SqliteRepository:
                     score.model_hash,
                     score.policy_version,
                     json.dumps(score.thresholds or {}, ensure_ascii=False),
+                    score.input_coverage,
+                    score.score_status,
                     score.scored_at,
                 ),
             )
@@ -2231,7 +2418,8 @@ class PostgresRepository:
             created_at=_as_utc_dt(row["created_at"]).isoformat() if row["created_at"] else utc_now_iso(),
             updated_at=_as_utc_dt(row["updated_at"]).isoformat() if row["updated_at"] else utc_now_iso(),
             created_by=str(row["created_by"]),
-            active_thread_id=str(row["active_thread_id"]) if row["active_thread_id"] is not None else None,
+            assigned_to=str(row["assigned_to"]) if row.get("assigned_to") is not None else None,
+            active_thread_id=str(row["active_thread_id"]) if row.get("active_thread_id") is not None else None,
             seq=int(row["seq"]),
         )
 
@@ -2250,6 +2438,12 @@ class PostgresRepository:
             uploaded_at=_as_utc_dt(row["uploaded_at"]).isoformat() if row["uploaded_at"] else utc_now_iso(),
             content=bytes(row["content"]),
             uploaded_by=str(row["uploaded_by"]),
+            enc_key_id=str(row["enc_key_id"]) if row.get("enc_key_id") is not None else None,
+            enc_nonce=bytes(row["enc_nonce"]) if row.get("enc_nonce") is not None else None,
+            enc_tag=bytes(row["enc_tag"]) if row.get("enc_tag") is not None else None,
+            content_purged_at=_as_utc_dt(row["content_purged_at"]).isoformat()
+            if row.get("content_purged_at")
+            else None,
         )
 
     @staticmethod
@@ -2272,6 +2466,8 @@ class PostgresRepository:
             model_hash=str(row["model_sha256"]),
             policy_version=str(row["policy_version"]),
             thresholds=dict(thresholds) if thresholds else None,
+            input_coverage=float(row["input_coverage"]) if row.get("input_coverage") is not None else None,
+            score_status=str(row["score_status"] or "scored"),
             scored_at=_as_utc_dt(row["created_at"]).isoformat() if row["created_at"] else str(payload.get("scored_at", "")),
         )
 
@@ -2672,19 +2868,25 @@ class PostgresRepository:
         status: str | None = None,
         limit: int = 20,
         offset: int = 0,
+        visible_to_officer_id: str | None = None,
     ) -> tuple[list[ApplicationListRow], int]:
         s = self.schema
 
         def _op(conn: psycopg.Connection[Any]) -> tuple[list[ApplicationListRow], int]:
-            where_sql = "WHERE a.status = %s" if status is not None else ""
-            cnt_params: tuple[Any, ...] = (status,) if status is not None else ()
+            clauses: list[str] = []
+            params: list[Any] = []
+            if status is not None:
+                clauses.append("a.status = %s")
+                params.append(status)
+            if visible_to_officer_id is not None:
+                clauses.append("(a.created_by = %s OR a.assigned_to = %s)")
+                params.extend([visible_to_officer_id, visible_to_officer_id])
+            where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
             cnt = conn.execute(
                 f"SELECT COUNT(*) AS cnt FROM {s}.applications a {where_sql}",
-                cnt_params,
+                tuple(params),
             ).fetchone()
-            query_params: tuple[Any, ...] = (
-                (status, limit, offset) if status is not None else (limit, offset)
-            )
+            query_params = tuple([*params, limit, offset])
             rows = conn.execute(
                 f"""
                 SELECT a.*,
@@ -2756,8 +2958,9 @@ class PostgresRepository:
                     f"""
                     INSERT INTO {s}.documents (
                         id, application_id, version, filename_sanitized, size_bytes,
-                        sha256, page_count, demo_marker_verified, content, uploaded_by, uploaded_at
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        sha256, page_count, demo_marker_verified, content, uploaded_by, uploaded_at,
+                        enc_key_id, enc_nonce, enc_tag, content_purged_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING *
                     """,
                     (
@@ -2772,6 +2975,10 @@ class PostgresRepository:
                         psycopg.Binary(doc.content),
                         doc.uploaded_by,
                         uploaded_dt,
+                        doc.enc_key_id,
+                        psycopg.Binary(doc.enc_nonce) if doc.enc_nonce is not None else None,
+                        psycopg.Binary(doc.enc_tag) if doc.enc_tag is not None else None,
+                        _as_utc_dt(doc.content_purged_at),
                     ),
                 ).fetchone()
                 conn.execute(
@@ -2821,6 +3028,82 @@ class PostgresRepository:
                 (application_id,),
             ).fetchall()
             return [self._row_to_doc(r) for r in rows]
+
+        return self._run_with_conn_retry(_op)
+
+    def assign_application(self, application_id: str, assigned_to: str | None) -> ApplicationRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> ApplicationRecord:
+            with conn.transaction():
+                row = conn.execute(
+                    f"""
+                    UPDATE {s}.applications
+                    SET assigned_to = %s, updated_at = %s
+                    WHERE id = %s
+                    RETURNING *
+                    """,
+                    (assigned_to, utc_now_dt(), application_id),
+                ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Application {application_id!r} not found.")
+            return self._row_to_app(row)
+
+        return self._run_with_conn_retry(_op)
+
+    def delete_document_version(self, application_id: str, version: int) -> DocumentRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> DocumentRecord:
+            with conn.transaction():
+                row = conn.execute(
+                    f"DELETE FROM {s}.documents WHERE application_id = %s AND version = %s RETURNING *",
+                    (application_id, version),
+                ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Document v{version} for {application_id!r} not found.")
+            return self._row_to_doc(row)
+
+        return self._run_with_conn_retry(_op)
+
+    def delete_application(self, application_id: str) -> ApplicationRecord:
+        s = self.schema
+
+        def _op(conn: psycopg.Connection[Any]) -> ApplicationRecord:
+            with conn.transaction():
+                conn.execute(f"DELETE FROM {s}.drift_observations WHERE application_id = %s", (application_id,))
+                conn.execute(f"DELETE FROM {s}.decisions WHERE application_id = %s", (application_id,))
+                conn.execute(f"DELETE FROM {s}.score_results WHERE application_id = %s", (application_id,))
+                conn.execute(f"DELETE FROM {s}.documents WHERE application_id = %s", (application_id,))
+                row = conn.execute(
+                    f"DELETE FROM {s}.applications WHERE id = %s RETURNING *",
+                    (application_id,),
+                ).fetchone()
+            if row is None:
+                raise NotFoundError(f"Application {application_id!r} not found.")
+            return self._row_to_app(row)
+
+        return self._run_with_conn_retry(_op)
+
+    def purge_expired_documents(
+        self, *, older_than: datetime, now: datetime
+    ) -> list[tuple[str, str, int]]:
+        s = self.schema
+        cutoff = _as_utc_dt(older_than) or utc_now_dt()
+        now_dt = _as_utc_dt(now) or utc_now_dt()
+
+        def _op(conn: psycopg.Connection[Any]) -> list[tuple[str, str, int]]:
+            with conn.transaction():
+                rows = conn.execute(
+                    f"""
+                    UPDATE {s}.documents
+                    SET content = %s, enc_key_id = NULL, enc_nonce = NULL, enc_tag = NULL, content_purged_at = %s
+                    WHERE content_purged_at IS NULL AND uploaded_at < %s
+                    RETURNING id, application_id, version
+                    """,
+                    (psycopg.Binary(b""), now_dt, cutoff),
+                ).fetchall()
+            return [(str(r["id"]), str(r["application_id"]), int(r["version"])) for r in rows]
 
         return self._run_with_conn_retry(_op)
 
@@ -3125,11 +3408,11 @@ class PostgresRepository:
                         recommendation, requires_second_review, factors, supporting_rules,
                         memo, memo_source, errors, model_sha256, model_version,
                         calibrator_version, policy_version, thresholds, graph_thread_id,
-                        payload, created_at
+                        input_coverage, score_status, payload, created_at
                     ) VALUES (
                         %s, %s, %s, TRUE, %s, %s, %s, %s::jsonb, %s, %s, %s,
                         %s::jsonb, %s::jsonb, %s, %s, %s::jsonb, %s, %s, %s, %s,
-                        %s::jsonb, %s, %s::jsonb, %s
+                        %s::jsonb, %s, %s, %s, %s::jsonb, %s
                     )
                     RETURNING *
                     """,
@@ -3137,8 +3420,8 @@ class PostgresRepository:
                         score.score_id,
                         application_id,
                         score.document_id,
-                        p.get("raw_probability"),
-                        p.get("calibrated_probability"),
+                        score.raw_probability if score.raw_probability is not None else p.get("raw_probability"),
+                        score.calibrated_probability if score.calibrated_probability is not None else p.get("calibrated_probability"),
                         str(p.get("zone", "unavailable")),
                         json.dumps(p.get("flags") or []),
                         p.get("verified_net_salary"),
@@ -3155,6 +3438,8 @@ class PostgresRepository:
                         score.policy_version,
                         json.dumps(score.thresholds or {}),
                         score.graph_thread_id,
+                        score.input_coverage if score.input_coverage is not None else p.get("input_coverage"),
+                        score.score_status or str(p.get("score_status", "scored")),
                         json.dumps(p, ensure_ascii=False),
                         scored_dt,
                     ),

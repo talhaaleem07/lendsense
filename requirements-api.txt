@@ -32,4 +32,5 @@ scikit-learn==1.9.1
 xgboost==3.2.0
 psycopg-pool==3.3.4
 pyjwt==2.15.1
+cryptography==50.0.2
 langgraph-checkpoint-postgres==3.3.0

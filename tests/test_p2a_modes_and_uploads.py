@@ -50,6 +50,8 @@ def _prod_ack_overrides(**extra: str) -> dict[str, str]:
         "DEMO_LOGIN_HINT": "false",
         "PRODUCTION_ACK_LLM_DATA": PRODUCTION_ACK_LLM_DATA_VALUE,
         "PRODUCTION_ACK_PII": PRODUCTION_ACK_PII_VALUE,
+        "DOCUMENT_ENCRYPTION_KEY": __import__("base64").b64encode(b"P" * 32).decode("ascii"),
+        "MIN_INPUT_COVERAGE": "0.0",
     }
     base.update(extra)
     return base

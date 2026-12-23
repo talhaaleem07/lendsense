@@ -25,6 +25,7 @@ from agent.nodes import AgentRuntime
 from agent.params import PolicyParams, load_policy_params
 from api.artifacts_fetch import ArtifactFetchError, ensure_artifacts_from_github_release
 from api.config import PROJECT_ROOT, Settings, validate_startup_config
+from api.crypto import DocumentKeyring, parse_encryption_keyring
 from api.db import (
     PooledPolicyStore,
     SchemaPostgresSaver,
@@ -159,6 +160,7 @@ class ServiceOverrides:
     clock: Callable[[], float] | None = None
     mono_clock: Callable[[], float] | None = None
     document_scanner: DocumentScanner | None = None
+    keyring: DocumentKeyring | None = None
 
 
 @dataclass
@@ -198,6 +200,7 @@ class AppServices:
     process_started_mono: float = field(default_factory=time.monotonic)
     drift_reference: dict[str, Any] | None = None
     document_scanner: DocumentScanner = field(default_factory=NullDocumentScanner)
+    keyring: DocumentKeyring = field(default_factory=lambda: DocumentKeyring(active_key_id="k1", keys={}))
 
     def now_dt(self) -> datetime:
         return datetime.fromtimestamp(float(self.clock()), tz=timezone.utc)
@@ -255,6 +258,16 @@ def build_app_services(
             else NullDocumentScanner()
         )
     )
+
+    if ov.keyring is not None:
+        keyring = ov.keyring
+    else:
+        active_kid, key_map = parse_encryption_keyring(
+            primary_key_b64=settings.document_encryption_key,
+            primary_key_id=settings.document_encryption_key_id,
+            retired_keyring_raw=settings.document_encryption_keyring,
+        )
+        keyring = DocumentKeyring(active_key_id=active_kid, keys=key_map)
 
     if settings.artifacts_source == "github_release":
         fetch_target = settings.model_dir or settings.artifacts_dir
@@ -360,6 +373,9 @@ def build_app_services(
         xgb_model_path=settings.xgb_model_path,
         calibrator_path=settings.calibrator_path,
         fake_scorer=ov.fake_scorer,
+        redact_pii_before_llm=settings.redact_pii_before_llm,
+        min_input_coverage=settings.min_input_coverage,
+        disable_llm_disk_cache=settings.deployment_mode == "production",
     )
     runtime.get_tfidf_index()
 
@@ -467,6 +483,7 @@ def build_app_services(
         process_started_mono=float(mono_clock()),
         drift_reference=load_drift_reference(settings.model_dir, PROJECT_ROOT),
         document_scanner=scanner,
+        keyring=keyring,
     )
 
 
@@ -602,6 +619,13 @@ def require_underwriter(
 ) -> AuthenticatedOfficer:
     """Restrict underwriting endpoints to officer and senior_officer roles."""
     return require_officer_roles(officer, ("officer", "senior_officer"))
+
+
+def require_senior_officer(
+    officer: AuthenticatedOfficer = Depends(get_current_officer),
+) -> AuthenticatedOfficer:
+    """Restrict senior underwriting endpoints strictly to senior_officer role."""
+    return require_officer_roles(officer, ("senior_officer",))
 
 
 def require_admin(

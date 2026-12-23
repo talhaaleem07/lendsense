@@ -32,3 +32,26 @@ Until **P2b** is implemented, `production` mode still has the following gaps:
 - **No document retention / TTL purge:** Uploaded PDF versions in `documents.content` are retained indefinitely.
 - **No column-level encryption at rest:** Relying solely on Neon disk/provider encryption.
 - **No OCR:** Scanned or image-only PDFs are rejected at upload (`document_no_text`).
+
+---
+
+## 4. P2b Privacy & Security Controls (Implemented)
+
+### What Is Now Protected
+- **Encryption at Rest (`api/crypto.py`):** Uploaded PDF bytes are encrypted with **AES-256-GCM** using `DOCUMENT_ENCRYPTION_KEY` (32-byte base64) and `DOCUMENT_ENCRYPTION_KEY_ID` (`DOCUMENT_ENCRYPTION_KEYRING` supports zero-downtime key rotation). Production refuses to start without a valid key; decryption occurs in memory only when materializing a short-lived temp file for extraction (deleted in `finally:`). Legacy rows with `enc_key_id IS NULL` remain readable.
+- **Retention & Deletion (`api/main.py`, `api/manage.py`):** `DOCUMENT_RETENTION_DAYS` (`0` = keep; production recommended `90`) drives a startup and daily in-process sweeper plus `python -m api.manage purge-expired` to purge expired `documents.content` bytes while preserving metadata, hashes, and the immutable audit chain. `senior_officer` can also delete individual document versions or applications with a mandatory audit `reason` (`DELETE /applications/{id}/documents/{version}`, `DELETE /applications/{id}`).
+- **Case-Level Visibility Scope:** `VISIBILITY_SCOPE=own_and_assigned` (production default) restricts `officer` accounts to applications they created or were assigned (`POST /applications/{id}/assign` by `senior_officer`); out-of-scope IDs return `404`. `admin` sees zero applications.
+- **Pre-LLM Data Minimization & No Disk LLM Cache:** `redact_sensitive(text)` (`src/extract.py`) masks Pakistani 13-digit CNICs (dashed and plain), emails, IBANs, phone numbers, grouped account numbers, and non-salary long digit runs (`>= 9` digits) before slip text is sent to Gemini. In `production` mode, `DiskLLMCache` is disabled so no slip or memo responses are cached to local disk.
+- **Coverage Gate (`MIN_INPUT_COVERAGE`):** Scores with `input_coverage < MIN_INPUT_COVERAGE` (`0.5` in `production`, `0.0` in `demo`) are marked `score_status="insufficient_inputs"` (`recommendation="manual_review"`, `reason="insufficient_model_inputs"`). Numeric risk is withheld from UI/API/memo responses while raw/calibrated audit values are logged for governance.
+
+### What Is Still NOT Protected (Residual Risks)
+- **Scanned / Image-Only PDFs:** No OCR is performed; image-only PDFs fail closed with `document_no_text` (`422`) and `request_documents`.
+- **Regulatory Compliance:** Technical controls do not substitute for formal legal, SBP (State Bank of Pakistan), or data-protection compliance sign-off, DPIA, or customer consent notices.
+- **Third-Party Processing & Data Residency:**
+  - **Neon Postgres & Render API:** Hosted in **Singapore** (`ap-southeast-1` / Render `singapore`).
+  - **Vercel Web / BFF:** Runs on Vercel's global/regional serverless infrastructure; request metadata and BFF logs transit Vercel.
+  - **Google Gemini:** Paid API tier with no-training terms (`PRODUCTION_ACK_LLM_DATA`) still processes redacted slip text and sanitized memo facts on Google's infrastructure.
+- **Breach Response Outline:**
+  1. **Contain:** Revoke compromised JWTs/API keys, rotate `DOCUMENT_ENCRYPTION_KEY` / `JWT_SECRET` / `API_GATEWAY_KEY`, and set `DEPLOYMENT_MODE` offline or pause Render service if active exfiltration is suspected.
+  2. **Assess:** Inspect `audit_log` via `verify-audit`, Render/Vercel request logs (`request_id`), and `documents.content_purged_at` to scope affected applications.
+  3. **Notify & Remediate:** Follow applicable legal/regulatory breach notification timelines, re-encrypt or purge affected records (`purge-expired` / `DELETE`), and document post-incident root cause.

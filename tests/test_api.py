@@ -997,6 +997,7 @@ def test_extraction_path_guard_registration_and_demo_mode_gating(
             "SAMPLES_ENABLED": "false",
             "PRODUCTION_ACK_LLM_DATA": "I_CONFIRM_PAID_NO_TRAINING_LLM",
             "PRODUCTION_ACK_PII": "I_CONFIRM_PII_CONTROLS",
+            "DOCUMENT_ENCRYPTION_KEY": __import__("base64").b64encode(b"T" * 32).decode("ascii"),
             "UPLOAD_DIR": str(prod_uploads),
         },
     )

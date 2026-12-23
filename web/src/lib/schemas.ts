@@ -315,6 +315,9 @@ export const PublicConfigSchema = z.object({
   password_policy: PasswordPolicySchema,
   product_name: z.string(),
   product_version: z.string(),
+  visibility_scope: z.enum(["all", "own_and_assigned"]).optional().default("all"),
+  min_input_coverage: z.number().optional().default(0),
+  document_retention_days: z.number().int().optional().default(0),
 });
 export type PublicConfig = z.infer<typeof PublicConfigSchema>;
 
@@ -330,6 +333,8 @@ export const DocumentMetadataSchema = z.object({
   demo_marker_verified: z.boolean(),
   uploaded_by: z.string(),
   uploaded_at: z.string(),
+  content_purged_at: z.string().nullable().optional(),
+  encrypted: z.boolean().optional().default(false),
 });
 export type DocumentMetadata = z.infer<typeof DocumentMetadataSchema>;
 
@@ -399,6 +404,10 @@ export const ScoreResultSchema = z.object({
   model_hash: z.string(),
   scored_at: z.string(),
   errors: z.array(z.string()),
+  input_coverage: z.number().nullable().optional(),
+  supplied_inputs_count: z.number().int().nullable().optional(),
+  total_model_features: z.number().int().optional().default(205),
+  score_status: z.enum(["scored", "insufficient_inputs"]).optional().default("scored"),
 });
 export type ScoreResult = z.infer<typeof ScoreResultSchema>;
 
@@ -526,6 +535,10 @@ export const ReviewPacketSchema = z.object({
   first_review: FirstReviewSummarySchema.nullable().optional(),
   validation_error: z.string().nullable().optional(),
   advisory_notice: z.string(),
+  input_coverage: z.number().nullable().optional(),
+  supplied_inputs_count: z.number().int().nullable().optional(),
+  total_model_features: z.number().int().optional().default(205),
+  score_status: z.enum(["scored", "insufficient_inputs"]).optional().default("scored"),
 });
 export type ReviewPacket = z.infer<typeof ReviewPacketSchema>;
 

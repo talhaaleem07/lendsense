@@ -437,6 +437,8 @@ export function AdminAuditView() {
             {!drift && !driftError && (
               <p className="text-sm text-slate-600">
                 Click &ldquo;Refresh drift&rdquo; to evaluate PSI across scored observations.
+                Scores gated by the input coverage threshold (MIN_INPUT_COVERAGE) are marked{" "}
+                <code>insufficient_inputs</code> and excluded from drift observations.
               </p>
             )}
 

@@ -168,6 +168,9 @@ class PublicConfigResponse(StrictSchema):
     password_policy: PasswordPolicyResponse
     product_name: str = "LendSense"
     product_version: str = "0.21.0"
+    visibility_scope: Literal["all", "own_and_assigned"] = "all"
+    min_input_coverage: float = 0.0
+    document_retention_days: int = 0
 
 
 class ChangePasswordRequest(StrictSchema):
@@ -297,6 +300,8 @@ class DocumentMetadata(StrictSchema):
     demo_marker_verified: bool
     uploaded_by: str
     uploaded_at: str
+    content_purged_at: str | None = None
+    encrypted: bool = False
 
 
 class FlagSummary(StrictSchema):
@@ -374,6 +379,10 @@ class ScoreResult(StrictSchema):
     model_hash: str
     scored_at: str
     errors: list[str]
+    input_coverage: float | None = None
+    supplied_inputs_count: int | None = None
+    total_model_features: int = 205
+    score_status: Literal["scored", "insufficient_inputs"] = "scored"
 
 
 class FirstReviewSummary(StrictSchema):
@@ -412,6 +421,10 @@ class ReviewPacket(StrictSchema):
     first_review: FirstReviewSummary | None = None
     validation_error: str | None = None
     advisory_notice: str
+    input_coverage: float | None = None
+    supplied_inputs_count: int | None = None
+    total_model_features: int = 205
+    score_status: Literal["scored", "insufficient_inputs"] = "scored"
 
 
 class DecisionRequest(StrictSchema):
@@ -466,6 +479,7 @@ class ApplicationSummary(StrictSchema):
     loan_term_months: int
     client_reference: str | None = None
     created_by: str
+    assigned_to: str | None = None
     created_at: str
     updated_at: str
     latest_document_version: int | None = None
@@ -564,6 +578,44 @@ class HealthResponse(StrictSchema):
     calibrator_version: str
     generation_model: str
     embedding_model: str
+
+
+class ApplicationAssignRequest(StrictSchema):
+    """Senior-officer request to assign or unassign an application."""
+
+    assigned_to: str | None = Field(default=None, max_length=64)
+
+
+class DeleteReasonRequest(StrictSchema):
+    """Senior-officer deletion request requiring a written audit reason."""
+
+    reason: str
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _validate_reason(cls, v: Any) -> str:
+        if not isinstance(v, str):
+            raise ValueError("reason must be a string.")
+        cleaned = " ".join(v.strip().split())
+        if len(cleaned) < 3 or len(cleaned) > 500:
+            raise ValueError("reason must be between 3 and 500 characters.")
+        return cleaned
+
+
+class DeleteResultResponse(StrictSchema):
+    """Result of deleting an application or document version."""
+
+    deleted: bool = True
+    application_id: str
+    document_version: int | None = None
+
+
+class PurgeExpiredResponse(StrictSchema):
+    """Result of purging expired document bytes."""
+
+    purged_count: int
+    retention_days: int
+    cutoff_at: str
 
 
 class ErrorDetail(StrictSchema):

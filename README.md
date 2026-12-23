@@ -154,6 +154,7 @@ OOF subgroup analysis ([reports/fairness_report.md](reports/fairness_report.md))
 - **Auth & BFF Isolation:** `hashlib.scrypt` passwords, HS256 JWTs (`30 min` TTL) stored solely in an `HttpOnly; SameSite=Strict` cookie by the Next.js BFF, DB-persisted token revocation and `5`-attempt account lockouts, custom-header + `Origin` CSRF checks, and per-request CSP nonces.
 - **Gateway & Rate Limits:** Render API rejects requests without `X-Gateway-Key` (`403 gateway_required`); BFF forwards sanitized `X-Client-IP` so visitors get independent sliding-window rate-limit buckets, plus `DAILY_SCORE_LIMIT=100` (`daily_usage`).
 - **Monitoring & Drift:** `GET /admin/metrics` exposes a `2,000`-request per-process latency ring buffer; `GET /admin/drift` tracks PSI (`R-11.1`) against `261,384` training rows (demo traffic shows `score PSI = 4.7551` `alert` because demo applicants supply only `~13/205` features).
+- **Production Privacy Controls:** Supports `DEPLOYMENT_MODE=demo|production` with AES-256-GCM document encryption at rest, configurable retention purging (`DOCUMENT_RETENTION_DAYS`), case-level `VISIBILITY_SCOPE`, pre-LLM PII redaction (`redact_sensitive`), and `MIN_INPUT_COVERAGE` gating ([reports/privacy_notes.md](reports/privacy_notes.md)).
 
 ---
 

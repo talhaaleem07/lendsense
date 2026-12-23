@@ -228,6 +228,31 @@ INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_CNIC_DASHED_RE = re.compile(r"\b\d{5}-\d{7}-\d\b")
+_CNIC_PLAIN_RE = re.compile(r"\b\d{13}\b")
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_IBAN_RE = re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b")
+_PHONE_PK_RE = re.compile(r"(?:\+92[-\s]?|0092[-\s]?|0)3\d{2}[-\s]?\d{7}\b")
+_PHONE_INTL_RE = re.compile(r"(?:\+\d{1,3}[-\s]?)\(?\d{2,4}\)?[-\s.]\d{3,4}[-\s.]\d{4}\b")
+_ACCOUNT_GROUPED_RE = re.compile(r"\b\d{4}[-\s]\d{4}[-\s]\d{4}(?:[-\s]\d{4})?\b")
+_LONG_DIGITS_RE = re.compile(r"\b\d{9,}\b")
+
+
+def redact_sensitive(text: str) -> str:
+    """Mask CNICs, emails, IBANs, phone numbers, and non-salary long digit runs before LLM calls."""
+    if not text:
+        return text
+    redacted = _CNIC_DASHED_RE.sub("[REDACTED_CNIC]", text)
+    redacted = _CNIC_PLAIN_RE.sub("[REDACTED_CNIC]", redacted)
+    redacted = _EMAIL_RE.sub("[REDACTED_EMAIL]", redacted)
+    redacted = _IBAN_RE.sub("[REDACTED_IBAN]", redacted)
+    redacted = _PHONE_PK_RE.sub("[REDACTED_PHONE]", redacted)
+    redacted = _PHONE_INTL_RE.sub("[REDACTED_PHONE]", redacted)
+    redacted = _ACCOUNT_GROUPED_RE.sub("[REDACTED_ACCOUNT]", redacted)
+    redacted = _LONG_DIGITS_RE.sub("[REDACTED_ID]", redacted)
+    return redacted
+
+
 def scan_for_injection(text: str) -> list[str]:
     """Deterministically scan slip text for instruction-like prompt-injection phrases."""
     if not text:
@@ -325,6 +350,8 @@ def extract_slip(
     path: str | Path,
     client: LLMClient,
     prompt_version: str = "PROMPT_V1",
+    *,
+    redact_pii: bool = True,
 ) -> ExtractionResult:
     """Extract structured salary-slip fields safely with validation retries and guardrails."""
     resolved_path = validate_slip_path(path)
@@ -348,7 +375,8 @@ def extract_slip(
     injection_matches = scan_for_injection(slip_text)
     injection_suspected = bool(injection_matches)
 
-    base_user_prompt = spec.user_template.format(slip_text=slip_text)
+    llm_slip_text = redact_sensitive(slip_text) if redact_pii else slip_text
+    base_user_prompt = spec.user_template.format(slip_text=llm_slip_text)
     current_user_prompt = base_user_prompt
 
     total_latency_ms = 0.0

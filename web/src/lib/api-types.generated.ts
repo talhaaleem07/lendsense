@@ -152,7 +152,8 @@ export interface paths {
         get: operations["get_application_applications__application_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete Application Endpoint */
+        delete: operations["delete_application_endpoint_applications__application_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -238,6 +239,40 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{application_id}/assign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Assign Application Endpoint */
+        post: operations["assign_application_endpoint_applications__application_id__assign_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{application_id}/documents/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Document Version Endpoint */
+        delete: operations["delete_document_version_endpoint_applications__application_id__documents__version__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -333,6 +368,14 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * ApplicationAssignRequest
+         * @description Senior-officer request to assign or unassign an application.
+         */
+        ApplicationAssignRequest: {
+            /** Assigned To */
+            assigned_to?: string | null;
+        };
+        /**
          * ApplicationAuditResponse
          * @description Application-scoped audit trail visible to officers.
          */
@@ -398,6 +441,8 @@ export interface components {
             client_reference?: string | null;
             /** Created By */
             created_by: string;
+            /** Assigned To */
+            assigned_to?: string | null;
             /** Created At */
             created_at: string;
             /** Updated At */
@@ -464,6 +509,8 @@ export interface components {
             client_reference?: string | null;
             /** Created By */
             created_by: string;
+            /** Assigned To */
+            assigned_to?: string | null;
             /** Created At */
             created_at: string;
             /** Updated At */
@@ -606,6 +653,29 @@ export interface components {
             decided_at: string;
         };
         /**
+         * DeleteReasonRequest
+         * @description Senior-officer deletion request requiring a written audit reason.
+         */
+        DeleteReasonRequest: {
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * DeleteResultResponse
+         * @description Result of deleting an application or document version.
+         */
+        DeleteResultResponse: {
+            /**
+             * Deleted
+             * @default true
+             */
+            deleted: boolean;
+            /** Application Id */
+            application_id: string;
+            /** Document Version */
+            document_version?: number | null;
+        };
+        /**
          * DocumentMetadata
          * @description Metadata for an uploaded salary-slip PDF (stored in Postgres bytea; never exposes paths).
          */
@@ -632,6 +702,13 @@ export interface components {
             uploaded_by: string;
             /** Uploaded At */
             uploaded_at: string;
+            /** Content Purged At */
+            content_purged_at?: string | null;
+            /**
+             * Encrypted
+             * @default false
+             */
+            encrypted: boolean;
         };
         /**
          * ErrorDetail
@@ -884,6 +961,22 @@ export interface components {
              * @default 0.21.0
              */
             product_version: string;
+            /**
+             * Visibility Scope
+             * @default all
+             * @enum {string}
+             */
+            visibility_scope: "all" | "own_and_assigned";
+            /**
+             * Min Input Coverage
+             * @default 0
+             */
+            min_input_coverage: number;
+            /**
+             * Document Retention Days
+             * @default 0
+             */
+            document_retention_days: number;
         };
         /**
          * ReviewPacket
@@ -942,6 +1035,21 @@ export interface components {
             validation_error?: string | null;
             /** Advisory Notice */
             advisory_notice: string;
+            /** Input Coverage */
+            input_coverage?: number | null;
+            /** Supplied Inputs Count */
+            supplied_inputs_count?: number | null;
+            /**
+             * Total Model Features
+             * @default 205
+             */
+            total_model_features: number;
+            /**
+             * Score Status
+             * @default scored
+             * @enum {string}
+             */
+            score_status: "scored" | "insufficient_inputs";
         };
         /**
          * RiskFactor
@@ -1034,6 +1142,21 @@ export interface components {
             scored_at: string;
             /** Errors */
             errors: string[];
+            /** Input Coverage */
+            input_coverage?: number | null;
+            /** Supplied Inputs Count */
+            supplied_inputs_count?: number | null;
+            /**
+             * Total Model Features
+             * @default 205
+             */
+            total_model_features: number;
+            /**
+             * Score Status
+             * @default scored
+             * @enum {string}
+             */
+            score_status: "scored" | "insufficient_inputs";
         };
         /**
          * SupportingRule
@@ -2302,6 +2425,131 @@ export interface operations {
             };
         };
     };
+    delete_application_endpoint_applications__application_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                application_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteReasonRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteResultResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway Timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     upload_document_applications__application_id__documents_post: {
         parameters: {
             query?: never;
@@ -2824,6 +3072,257 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApplicationAuditResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway Timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    assign_application_endpoint_applications__application_id__assign_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                application_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplicationAssignRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplicationSummary"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway Timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_document_version_endpoint_applications__application_id__documents__version__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                application_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteReasonRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteResultResponse"];
                 };
             };
             /** @description Unauthorized */

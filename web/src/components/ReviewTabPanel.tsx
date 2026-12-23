@@ -423,11 +423,26 @@ export function ReviewTabPanel({
           <div className="space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
-                <h2 id="review-risk-heading" className="text-base font-semibold text-slate-900">
-                  Calibrated Credit Risk
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 id="review-risk-heading" className="text-base font-semibold text-slate-900">
+                    Calibrated Credit Risk
+                  </h2>
+                  <span
+                    data-testid="coverage-chip"
+                    className="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-800"
+                  >
+                    Model input coverage{" "}
+                    {review.supplied_inputs_count != null
+                      ? `${review.supplied_inputs_count} of ${review.total_model_features ?? 205}`
+                      : review.input_coverage != null
+                        ? `${Math.round(review.input_coverage * 100)}%`
+                        : "13 of 205"}
+                  </span>
+                </div>
                 <p className="mt-1 text-3xl font-bold tabular-nums text-slate-900">
-                  {review.calibrated_risk_display}
+                  {review.score_status === "insufficient_inputs"
+                    ? "Not enough inputs to assess"
+                    : review.calibrated_risk_display}
                 </p>
               </div>
               <div className="flex flex-col items-start sm:items-end gap-1">
@@ -440,21 +455,38 @@ export function ReviewTabPanel({
               </div>
             </div>
 
-            <RiskGaugeSvg
-              probability={review.calibrated_probability}
-              riskDisplay={review.calibrated_risk_display}
-              zone={review.zone}
-              tLowPercent={thresholds.t_low_percent}
-              tHighPercent={thresholds.t_high_percent}
-            />
+            {review.score_status === "insufficient_inputs" ? (
+              <div
+                data-testid="coverage-gated-panel"
+                role="status"
+                className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+              >
+                <p className="font-semibold">Not enough inputs to assess</p>
+                <p className="mt-1 text-xs text-amber-900">
+                  Model input coverage ({review.supplied_inputs_count ?? 0} of{" "}
+                  {review.total_model_features ?? 205} features) is below the configured minimum
+                  coverage gate. Numeric risk is withheld and manual officer review is required
+                  (reason: insufficient_model_inputs).
+                </p>
+              </div>
+            ) : (
+              <RiskGaugeSvg
+                probability={review.calibrated_probability}
+                riskDisplay={review.calibrated_risk_display}
+                zone={review.zone}
+                tLowPercent={thresholds.t_low_percent}
+                tHighPercent={thresholds.t_high_percent}
+              />
+            )}
 
             <div className="space-y-1 text-xs text-slate-600">
               <p className="font-medium text-slate-800">
                 The risk number comes only from the credit model
               </p>
               <p>
-                Demo applicants supply only a few of the model&apos;s 205 inputs, so this score
-                demonstrates the pipeline and is not a real assessment.
+                {review.score_status === "insufficient_inputs"
+                  ? "Raw and calibrated model outputs are recorded for audit only and withheld from display when input coverage is below the minimum threshold."
+                  : "Demo applicants supply only a few of the model's 205 inputs, so this score demonstrates the pipeline and is not a real assessment."}
               </p>
             </div>
           </div>

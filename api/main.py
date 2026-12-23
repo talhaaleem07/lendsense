@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager, suppress
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
@@ -39,6 +40,7 @@ from api.deps import (
     get_repository,
     get_services,
     require_admin,
+    require_senior_officer,
     require_underwriter,
 )
 from api.errors import (
@@ -79,6 +81,7 @@ from api.repository import (
 )
 from api.schemas import (
     ApplicationAuditResponse,
+    ApplicationAssignRequest,
     ApplicationCreate,
     ApplicationDetail,
     ApplicationListResponse,
@@ -90,6 +93,8 @@ from api.schemas import (
     ChangePasswordResponse,
     DecisionRequest,
     DecisionResult,
+    DeleteReasonRequest,
+    DeleteResultResponse,
     DocumentMetadata,
     ErrorResponse,
     FirstReviewSummary,
@@ -333,6 +338,8 @@ def _doc_to_schema(doc: DocumentRecord | None) -> DocumentMetadata | None:
         demo_marker_verified=doc.demo_marker_verified,
         uploaded_by=doc.uploaded_by,
         uploaded_at=doc.uploaded_at,
+        content_purged_at=doc.content_purged_at,
+        encrypted=bool(doc.enc_key_id),
     )
 
 
@@ -375,6 +382,7 @@ def _app_to_summary(
         loan_term_months=app.loan_term_months,
         client_reference=app.client_reference,
         created_by=app.created_by,
+        assigned_to=app.assigned_to,
         created_at=app.created_at,
         updated_at=app.updated_at,
         latest_document_version=latest_document_version,
@@ -667,7 +675,22 @@ def _build_score_result_dict(
 
     raw_prob = score.get("raw_probability")
     cal_prob = score.get("calibrated_probability")
-    risk_display = f"{cal_prob * 100.0:.2f}%" if cal_prob is not None else "N/A"
+    score_status = str(score.get("score_status", "scored"))
+    coverage_gated = score_status == "insufficient_inputs"
+    input_coverage = score.get("input_coverage")
+    supplied_inputs_count = score.get("supplied_inputs_count")
+    total_model_features = int(score.get("total_model_features") or 205)
+
+    if coverage_gated:
+        presented_raw = None
+        presented_cal = None
+        presented_zone = "unavailable"
+        risk_display = "Insufficient inputs"
+    else:
+        presented_raw = raw_prob
+        presented_cal = cal_prob
+        presented_zone = str(score.get("zone", "unavailable"))
+        risk_display = f"{cal_prob * 100.0:.2f}%" if cal_prob is not None else "N/A"
 
     flags = [
         FlagSummary(
@@ -729,10 +752,10 @@ def _build_score_result_dict(
         flags=[FlagSummary(**f) for f in flags],
         verification_checks=[VerificationCheckItem(**vc) for vc in verification_checks],
         verified_net_salary=verification.get("verified_net_salary"),
-        raw_probability=raw_prob,
-        calibrated_probability=cal_prob,
+        raw_probability=presented_raw,
+        calibrated_probability=presented_cal,
         calibrated_risk_display=risk_display,
-        zone=str(score.get("zone", "unavailable")),
+        zone=presented_zone,
         top_factors=[RiskFactor(**tf) for tf in top_factors],
         top_factors_note=str(
             explanation.get(
@@ -754,6 +777,10 @@ def _build_score_result_dict(
         model_hash=services.model_hash,
         scored_at=utc_now_iso(),
         errors=safe_errors,
+        input_coverage=float(input_coverage) if input_coverage is not None else None,
+        supplied_inputs_count=int(supplied_inputs_count) if supplied_inputs_count is not None else None,
+        total_model_features=total_model_features,
+        score_status="insufficient_inputs" if coverage_gated else "scored",
     ).model_dump()
 
 
@@ -793,7 +820,19 @@ def _invoke_graph_score(
 
     _clear_graph_thread_if_possible(services, thread_id)
 
-    with temp_slip_file(doc.content, services.settings.upload_dir) as temp_pdf_path:
+    if doc.content_purged_at is not None:
+        raise InvalidStateError(
+            "Document bytes have been purged per retention policy; upload a new document before re-scoring.",
+            details={"reason": "document_content_purged"},
+        )
+
+    plaintext_bytes = services.keyring.decrypt(
+        doc.content,
+        key_id=doc.enc_key_id,
+        nonce=doc.enc_nonce,
+        tag=doc.enc_tag,
+    )
+    with temp_slip_file(plaintext_bytes, services.settings.upload_dir) as temp_pdf_path:
         app_input = {
             "application_id": app.application_id,
             "application_date": DEFAULT_APPLICATION_DATE,
@@ -858,6 +897,7 @@ def _persist_score_success(
         if svc.artifacts_verified and Path(svc.settings.thresholds_path).exists()
         else {}
     )
+    raw_score_state = graph_result.get("score") or {}
     score_rec = ScoreRecord(
         score_id=f"SCR-{uuid.uuid4().hex[:12].upper()}",
         application_id=app.application_id,
@@ -873,9 +913,34 @@ def _persist_score_success(
             "t_low": thresholds_meta.get("t_low"),
             "t_high": thresholds_meta.get("t_high"),
         },
+        input_coverage=payload_dict.get("input_coverage"),
+        score_status=str(payload_dict.get("score_status", "scored")),
+        raw_probability=raw_score_state.get("raw_probability"),
+        calibrated_probability=raw_score_state.get("calibrated_probability"),
         scored_at=payload_dict["scored_at"],
     )
     repo.save_score_result(app.application_id, score_rec, new_status="pending_review")
+
+    if payload_dict.get("score_status") == "insufficient_inputs":
+        repo.append_audit_event(
+            actor=actor,
+            action="score_coverage_gated",
+            entity="application",
+            entity_id=app.application_id,
+            request_id=request_id,
+            payload={
+                "score_id": score_rec.score_id,
+                "score_status": "insufficient_inputs",
+                "reason": "insufficient_model_inputs",
+                "input_coverage": payload_dict.get("input_coverage"),
+                "supplied_inputs_count": payload_dict.get("supplied_inputs_count"),
+                "total_model_features": payload_dict.get("total_model_features"),
+                "raw_probability_audit": raw_score_state.get("raw_probability"),
+                "calibrated_probability_audit": raw_score_state.get("calibrated_probability"),
+                "risk_shown": False,
+            },
+            ts=svc.now_dt(),
+        )
 
     trace_items = [t for t in (graph_result.get("trace") or []) if isinstance(t, dict)]
     node_timings = {
@@ -976,13 +1041,48 @@ def create_app(
                 with suppress(Exception):
                     recover_stale_claims(app_services)
 
+        def _run_retention_purge() -> None:
+            if cfg.document_retention_days <= 0:
+                return
+            now_dt = app_services.now_dt()
+            cutoff = now_dt - timedelta(days=cfg.document_retention_days)
+            purged_items = app_services.repo.purge_expired_documents(older_than=cutoff, now=now_dt)
+            purged = len(purged_items)
+            if purged > 0:
+                app_services.repo.append_audit_event(
+                    actor="system",
+                    action="documents_retention_purged",
+                    entity="system",
+                    entity_id="retention_sweeper",
+                    request_id="startup-retention",
+                    payload={
+                        "purged_count": purged,
+                        "retention_days": cfg.document_retention_days,
+                        "cutoff_at": cutoff.isoformat(),
+                    },
+                    ts=now_dt,
+                )
+
+        async def _retention_sweeper_loop() -> None:
+            while True:
+                await asyncio.sleep(86400.0)
+                with suppress(Exception):
+                    _run_retention_purge()
+
+        with suppress(Exception):
+            _run_retention_purge()
+
         reaper_task = asyncio.create_task(_stale_reaper_loop())
+        retention_task = asyncio.create_task(_retention_sweeper_loop())
         try:
             yield
         finally:
             reaper_task.cancel()
+            retention_task.cancel()
             with suppress(asyncio.CancelledError):
                 await reaper_task
+            with suppress(asyncio.CancelledError):
+                await retention_task
             pending_bg = list(app_services.background_tasks)
             for t in pending_bg:
                 if not t.done():
@@ -1082,6 +1182,9 @@ def create_app(
             ),
             product_name="LendSense",
             product_version="0.21.0",
+            visibility_scope=svc.settings.visibility_scope,
+            min_input_coverage=svc.settings.min_input_coverage,
+            document_retention_days=svc.settings.document_retention_days,
         )
 
     # ------------------------------------------------------------------
@@ -1442,6 +1545,17 @@ def create_app(
             latest_decision=None,
         )
 
+    def _authorize_app_access(
+        app_rec: ApplicationRecord,
+        current: AuthenticatedOfficer,
+        settings: Settings,
+    ) -> None:
+        if current.role == "admin":
+            raise NotFoundError(f"Application {app_rec.application_id!r} not found.")
+        if settings.visibility_scope == "own_and_assigned" and current.role == "officer":
+            if app_rec.created_by != current.officer_id and app_rec.assigned_to != current.officer_id:
+                raise NotFoundError(f"Application {app_rec.application_id!r} not found.")
+
     @app_instance.get(
         "/applications",
         response_model=ApplicationListResponse,
@@ -1451,10 +1565,21 @@ def create_app(
         status: ApplicationStatus | None = Query(default=None),
         limit: int = Query(default=20, ge=1, le=100),
         offset: int = Query(default=0, ge=0),
-        _current: AuthenticatedOfficer = Depends(require_underwriter),
+        current: AuthenticatedOfficer = Depends(require_underwriter),
+        svc: AppServices = Depends(get_services),
         repo: Repository = Depends(get_repository),
     ) -> ApplicationListResponse:
-        rows, total = repo.list_applications_enriched(status=status, limit=limit, offset=offset)
+        visible_to = (
+            current.officer_id
+            if (svc.settings.visibility_scope == "own_and_assigned" and current.role == "officer")
+            else None
+        )
+        rows, total = repo.list_applications_enriched(
+            status=status,
+            limit=limit,
+            offset=offset,
+            visible_to_officer_id=visible_to,
+        )
         return ApplicationListResponse(
             items=[
                 _app_to_summary(
@@ -1478,12 +1603,14 @@ def create_app(
     )
     async def get_application(
         application_id: str,
-        _current: AuthenticatedOfficer = Depends(require_underwriter),
+        current: AuthenticatedOfficer = Depends(require_underwriter),
+        svc: AppServices = Depends(get_services),
         repo: Repository = Depends(get_repository),
     ) -> ApplicationDetail:
         app_rec = repo.get_application(application_id)
         if app_rec is None:
             raise NotFoundError(f"Application {application_id!r} not found.")
+        _authorize_app_access(app_rec, current, svc.settings)
         doc = repo.get_latest_document(application_id)
         score_rec = repo.get_score_result(application_id)
         dec_rec = repo.get_latest_decision(application_id)
@@ -1541,6 +1668,7 @@ def create_app(
         app_rec = repo.get_application(application_id)
         if app_rec is None:
             raise NotFoundError(f"Application {application_id!r} not found.")
+        _authorize_app_access(app_rec, current, svc.settings)
         if app_rec.status not in ("received", "document_uploaded", "pending_review", "documents_requested"):
             raise InvalidStateError(
                 f"Cannot upload document while application is in status {app_rec.status!r}.",
@@ -1581,6 +1709,16 @@ def create_app(
         if total_bytes > svc.settings.max_app_storage_bytes:
             raise DocumentQuotaExceededError(
                 f"Application storage quota ({svc.settings.max_app_storage_bytes} bytes) exceeded."
+            )
+
+        if svc.keyring.enabled:
+            enc = svc.keyring.encrypt(doc_rec.content)
+            doc_rec = replace(
+                doc_rec,
+                content=enc.ciphertext,
+                enc_key_id=enc.key_id,
+                enc_nonce=enc.nonce,
+                enc_tag=enc.tag,
             )
 
         saved = repo.add_document(application_id, doc_rec)
@@ -1650,6 +1788,7 @@ def create_app(
         app_rec = repo.get_application(application_id)
         if app_rec is None:
             raise NotFoundError(f"Application {application_id!r} not found.")
+        _authorize_app_access(app_rec, current, svc.settings)
         if app_rec.status == "scoring":
             raise ConflictError(
                 "Application is already being scored.",
@@ -1833,13 +1972,14 @@ def create_app(
     )
     async def get_review_packet(
         application_id: str,
-        _current: AuthenticatedOfficer = Depends(require_underwriter),
+        current: AuthenticatedOfficer = Depends(require_underwriter),
         svc: AppServices = Depends(get_services),
         repo: Repository = Depends(get_repository),
     ) -> ReviewPacket:
         app_rec = repo.get_application(application_id)
         if app_rec is None:
             raise NotFoundError(f"Application {application_id!r} not found.")
+        _authorize_app_access(app_rec, current, svc.settings)
         score_rec = repo.get_score_result(application_id)
         if score_rec is None or app_rec.status in ("received", "document_uploaded", "scoring"):
             raise InvalidStateError(
@@ -1899,6 +2039,10 @@ def create_app(
             first_review=first_review,
             validation_error=validation_error,
             advisory_notice="AI output is strictly advisory only; final lending decision rests with a human loan officer (R-1.3, R-1.4).",
+            input_coverage=score_obj.input_coverage,
+            supplied_inputs_count=score_obj.supplied_inputs_count,
+            total_model_features=score_obj.total_model_features,
+            score_status=score_obj.score_status,
         )
 
     @app_instance.post(
@@ -1916,6 +2060,7 @@ def create_app(
         app_rec = repo.get_application(application_id)
         if app_rec is None:
             raise NotFoundError(f"Application {application_id!r} not found.")
+        _authorize_app_access(app_rec, current, svc.settings)
         if app_rec.status not in ("pending_review", "awaiting_second_review"):
             raise InvalidStateError(
                 f"Cannot record decision while application is in status {app_rec.status!r}.",
@@ -2123,12 +2268,14 @@ def create_app(
     )
     async def get_application_audit(
         application_id: str,
-        _current: AuthenticatedOfficer = Depends(require_underwriter),
+        current: AuthenticatedOfficer = Depends(require_underwriter),
+        svc: AppServices = Depends(get_services),
         repo: Repository = Depends(get_repository),
     ) -> ApplicationAuditResponse:
         app_rec = repo.get_application(application_id)
         if app_rec is None:
             raise NotFoundError(f"Application {application_id!r} not found.")
+        _authorize_app_access(app_rec, current, svc.settings)
         events = repo.list_audit_events(entity="application", entity_id=application_id)
         return ApplicationAuditResponse(
             application_id=application_id,
@@ -2147,6 +2294,95 @@ def create_app(
                 )
                 for e in events
             ],
+        )
+
+    @app_instance.post(
+        "/applications/{application_id}/assign",
+        response_model=ApplicationSummary,
+        tags=["Applications"],
+    )
+    async def assign_application_endpoint(
+        application_id: str,
+        payload: ApplicationAssignRequest,
+        current: AuthenticatedOfficer = Depends(require_senior_officer),
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> ApplicationSummary:
+        if payload.assigned_to is not None:
+            target = repo.get_officer_by_id(payload.assigned_to)
+            if target is None or not target.active:
+                raise ValidationAPIError("Target officer does not exist or is inactive.")
+        updated = repo.assign_application(application_id, payload.assigned_to)
+        repo.append_audit_event(
+            actor=current.officer_id,
+            action="application_assigned",
+            entity="application",
+            entity_id=application_id,
+            request_id=get_current_request_id(),
+            payload={"assigned_to": payload.assigned_to},
+            ts=svc.now_dt(),
+        )
+        return _app_to_summary(updated)
+
+    @app_instance.delete(
+        "/applications/{application_id}/documents/{version}",
+        response_model=DeleteResultResponse,
+        tags=["Documents"],
+    )
+    async def delete_document_version_endpoint(
+        application_id: str,
+        version: int,
+        payload: DeleteReasonRequest,
+        current: AuthenticatedOfficer = Depends(require_senior_officer),
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> DeleteResultResponse:
+        deleted_doc = repo.delete_document_version(application_id, version)
+        repo.append_audit_event(
+            actor=current.officer_id,
+            action="document_deleted",
+            entity="application",
+            entity_id=application_id,
+            request_id=get_current_request_id(),
+            payload={
+                "document_id": deleted_doc.document_id,
+                "version": version,
+                "sha256": deleted_doc.sha256,
+                "reason": payload.reason,
+            },
+            ts=svc.now_dt(),
+        )
+        return DeleteResultResponse(
+            deleted=True,
+            application_id=application_id,
+            document_version=version,
+        )
+
+    @app_instance.delete(
+        "/applications/{application_id}",
+        response_model=DeleteResultResponse,
+        tags=["Applications"],
+    )
+    async def delete_application_endpoint(
+        application_id: str,
+        payload: DeleteReasonRequest,
+        current: AuthenticatedOfficer = Depends(require_senior_officer),
+        svc: AppServices = Depends(get_services),
+        repo: Repository = Depends(get_repository),
+    ) -> DeleteResultResponse:
+        repo.delete_application(application_id)
+        repo.append_audit_event(
+            actor=current.officer_id,
+            action="application_deleted",
+            entity="application",
+            entity_id=application_id,
+            request_id=get_current_request_id(),
+            payload={"reason": payload.reason},
+            ts=svc.now_dt(),
+        )
+        return DeleteResultResponse(
+            deleted=True,
+            application_id=application_id,
         )
 
     @app_instance.get(

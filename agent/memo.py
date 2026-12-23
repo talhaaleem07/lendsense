@@ -124,9 +124,15 @@ def build_memo_facts(state: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
+    score_status = str(score.get("score_status", "scored"))
+    coverage_gated = score_status == "insufficient_inputs"
     cal_prob = score.get("calibrated_probability")
-    cal_risk_pct = f"{float(cal_prob) * 100.0:.2f}%" if cal_prob is not None else "N/A"
-    zone = str(score.get("zone", "unavailable"))
+    cal_risk_pct = (
+        "N/A"
+        if coverage_gated or cal_prob is None
+        else f"{float(cal_prob) * 100.0:.2f}%"
+    )
+    zone = "unavailable" if coverage_gated else str(score.get("zone", "unavailable"))
 
     verified_sal = verification.get("verified_net_salary")
     declared_inc = form.get("declared_monthly_income")
@@ -149,10 +155,18 @@ def build_memo_facts(state: dict[str, Any]) -> dict[str, Any]:
         "verified_net_salary_pkr": _format_pkr(verified_sal) if verified_sal is not None else "Unverified",
         "calibrated_risk_pct": cal_risk_pct,
         "risk_zone": zone,
-        "zone_boundaries_pct": {
-            "approve_below": f"{float(score.get('t_low', 0.131983)) * 100.0:.1f}%",
-            "decline_at_or_above": f"{float(score.get('t_high', 0.290179)) * 100.0:.1f}%",
-        },
+        "score_status": score_status,
+        "input_coverage": score.get("input_coverage"),
+        "supplied_inputs_count": score.get("supplied_inputs_count"),
+        "total_model_features": score.get("total_model_features"),
+        "zone_boundaries_pct": (
+            None
+            if coverage_gated
+            else {
+                "approve_below": f"{float(score.get('t_low', 0.131983)) * 100.0:.1f}%",
+                "decline_at_or_above": f"{float(score.get('t_high', 0.290179)) * 100.0:.1f}%",
+            }
+        ),
         "recommendation": str(policy.get("recommendation", "manual_review")),
         "requires_second_review": bool(policy.get("requires_second_review", False)),
         "quarantine_notice": (
@@ -282,10 +296,18 @@ def build_template_memo(facts: dict[str, Any]) -> str:
         f"{facts['verified_net_salary_pkr']}. "
         f"Document verification flags: {flag_desc}.{quarantine_line} "
         f"Eligibility and affordability summary: {elig_desc}. "
-        f"The frozen credit model estimates calibrated default risk at {facts['calibrated_risk_pct']} "
-        f"(risk zone: {facts['risk_zone']}). Top model risk indicators (statistical associations in raw log-odds, "
-        f"not causal claims): {factors_desc}. "
-        f"System recommendation: {facts['recommendation']}. "
+        + (
+            f"The frozen credit model did not present a numeric risk assessment because model input coverage is "
+            f"insufficient ({facts.get('supplied_inputs_count', 0)} of {facts.get('total_model_features', 205)} "
+            f"features supplied; reason: insufficient_model_inputs). "
+            if facts.get("score_status") == "insufficient_inputs"
+            else (
+                f"The frozen credit model estimates calibrated default risk at {facts['calibrated_risk_pct']} "
+                f"(risk zone: {facts['risk_zone']}). Top model risk indicators (statistical associations in raw log-odds, "
+                f"not causal claims): {factors_desc}. "
+            )
+        )
+        + f"System recommendation: {facts['recommendation']}. "
         f"Applicable policy rules: {rules_str}.{second_review_line} "
         f"This recommendation is strictly advisory only; final approval or decline authority rests solely with the reviewing human loan officer."
     )

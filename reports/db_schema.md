@@ -217,3 +217,8 @@ Free-tier PaaS hosts wipe container filesystems on restarts, deploys, and horizo
 - Adds to `{SCHEMA}.officers`: `email TEXT`, `full_name TEXT NOT NULL DEFAULT ''`, `must_change_password BOOLEAN NOT NULL DEFAULT FALSE`, `password_changed_at TIMESTAMPTZ`.
 - Drops `NOT NULL` on deprecated `username` (kept nullable for backward-compatible rollout; no login by username).
 - Creates partial unique index `idx_{SCHEMA}_officers_email_lower ON {SCHEMA}.officers (lower(email)) WHERE email IS NOT NULL`.
+
+### Migration `005_privacy_controls.sql` (P2b)
+- Adds `enc_key_id`, `enc_nonce`, `enc_tag`, and `content_purged_at` to `{SCHEMA}.documents`, and relaxes `octet_length(content) >= 0` so expired document bytes can be purged (`''`) while retaining metadata and SHA-256 hashes.
+- Adds `assigned_to` (`TEXT REFERENCES {SCHEMA}.officers(officer_id)`) and `idx_{SCHEMA}_applications_assigned` to `{SCHEMA}.applications` for `VISIBILITY_SCOPE=own_and_assigned`.
+- Adds `input_coverage` (`DOUBLE PRECISION`) and `score_status` (`TEXT NOT NULL DEFAULT 'scored'`) to `{SCHEMA}.score_results`.

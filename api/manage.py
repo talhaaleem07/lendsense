@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import getpass
 import os
 import sys
@@ -147,6 +148,37 @@ def purge_demo_records(
     return deleted_app_ids
 
 
+def purge_expired_records(
+    repo: PostgresRepository,
+    *,
+    retention_days: int,
+    schema: str,
+    actor: str = "cli",
+) -> int:
+    """Purge document bytes older than retention_days while keeping metadata and audit chain."""
+    if retention_days <= 0:
+        raise RuntimeError("Retention days must be > 0 to purge expired document bytes.")
+    now_dt = datetime.now(timezone.utc)
+    cutoff = now_dt - timedelta(days=retention_days)
+    purged_items = repo.purge_expired_documents(older_than=cutoff, now=now_dt)
+    purged = len(purged_items)
+    repo.append_audit_event(
+        actor=actor,
+        action="documents_retention_purged",
+        entity="system",
+        entity_id="retention_cli",
+        request_id=f"cli-{uuid.uuid4().hex[:8]}",
+        payload={
+            "schema": schema,
+            "purged_count": purged,
+            "retention_days": retention_days,
+            "cutoff_at": cutoff.isoformat(),
+        },
+        ts=now_dt,
+    )
+    return purged
+
+
 def _open_repo_for_schema(schema: str, db_url: str) -> tuple[Any, PostgresRepository]:
     pool = create_app_pool(db_url=db_url, min_size=1, max_size=4)
     pool.open(wait=True, timeout=15.0)
@@ -188,6 +220,9 @@ def main(argv: list[str] | None = None) -> int:
 
     p_purge = sub.add_parser("purge-demo-data", help="Purge demo applications/docs/scores/decisions/checkpoints.")
     p_purge.add_argument("--yes-i-am-sure", action="store_true", help="Explicit confirmation flag.")
+
+    p_purge_exp = sub.add_parser("purge-expired", help="Purge document bytes older than DOCUMENT_RETENTION_DAYS.")
+    p_purge_exp.add_argument("--days", type=int, default=None, help="Override DOCUMENT_RETENTION_DAYS (> 0).")
 
     sub.add_parser("drift-report", help="Print PSI drift report for stored drift_observations (no PII).")
 
@@ -337,6 +372,16 @@ def main(argv: list[str] | None = None) -> int:
                 schema=schema,
             )
             print(f"Purged {len(deleted_ids)} demo application(s) and checkpoints in schema {schema!r}.")
+            return 0
+
+        if args.command == "purge-expired":
+            raw_days = args.days if args.days is not None else int(os.getenv("DOCUMENT_RETENTION_DAYS", "0").strip() or "0")
+            purged_count = purge_expired_records(
+                repo,
+                retention_days=raw_days,
+                schema=schema,
+            )
+            print(f"Purged bytes for {purged_count} expired document(s) in schema {schema!r}.")
             return 0
 
         return 1

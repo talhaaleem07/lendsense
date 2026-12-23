@@ -200,6 +200,9 @@ class AgentRuntime:
     fake_scorer: Callable[[pd.DataFrame], dict[str, Any]] | None = None
     # Optional pre-cached extraction map (used strictly in offline verify evaluation)
     preloaded_extractions: dict[str, dict[str, Any]] | None = None
+    redact_pii_before_llm: bool = True
+    min_input_coverage: float = 0.0
+    disable_llm_disk_cache: bool = False
 
     _booster: xgb.Booster | None = field(default=None, init=False, repr=False)
     _calibrator: Any = field(default=None, init=False, repr=False)
@@ -214,7 +217,8 @@ class AgentRuntime:
 
     def get_llm_client(self) -> LLMClient:
         if self.llm_client is None:
-            self.llm_client = GeminiClient(cache_dir=DEFAULT_CACHE_DIR)
+            cache_dir = None if self.disable_llm_disk_cache else DEFAULT_CACHE_DIR
+            self.llm_client = GeminiClient(cache_dir=cache_dir)
         return self.llm_client
 
     def get_embedder(self) -> EmbeddingClient:
@@ -675,6 +679,8 @@ def recommend(
     failed_elig = [e for e in elig_findings if not e.get("passed", True)]
 
     zone = score.get("zone", "unavailable")
+    score_status = str(score.get("score_status", "scored"))
+    coverage_gated = score_status == "insufficient_inputs"
     req_amt = float(form.get("requested_loan_amount") or 0)
 
     rule_reasons: dict[str, str] = {}
@@ -687,22 +693,23 @@ def recommend(
             if rid not in rule_reasons:
                 rule_reasons[rid] = reason_text
 
-    # 1. Zone rule attribution (from tags)
-    if zone == "low":
-        _add_rules(
-            [r["rule_id"] for r in policy_rules if r["section_number"] == 5 and "Approve-eligible" in r["title"]],
-            f"Calibrated risk below {params.t_low * 100:.1f}% approve-eligible boundary.",
-        )
-    elif zone == "medium":
-        _add_rules(
-            [r["rule_id"] for r in policy_rules if r["section_number"] == 5 and "Manual review zone" in r["title"]],
-            f"Calibrated risk between {params.t_low * 100:.1f}% and {params.t_high * 100:.1f}% manual review zone.",
-        )
-    elif zone == "high":
-        _add_rules(
-            [r["rule_id"] for r in policy_rules if r["section_number"] == 5 and "Recommend-decline" in r["title"]],
-            f"Calibrated risk at or above {params.t_high * 100:.1f}% decline boundary.",
-        )
+    # 1. Zone rule attribution (from tags) — suppressed when coverage gate triggers
+    if not coverage_gated:
+        if zone == "low":
+            _add_rules(
+                [r["rule_id"] for r in policy_rules if r["section_number"] == 5 and "Approve-eligible" in r["title"]],
+                f"Calibrated risk below {params.t_low * 100:.1f}% approve-eligible boundary.",
+            )
+        elif zone == "medium":
+            _add_rules(
+                [r["rule_id"] for r in policy_rules if r["section_number"] == 5 and "Manual review zone" in r["title"]],
+                f"Calibrated risk between {params.t_low * 100:.1f}% and {params.t_high * 100:.1f}% manual review zone.",
+            )
+        elif zone == "high":
+            _add_rules(
+                [r["rule_id"] for r in policy_rules if r["section_number"] == 5 and "Recommend-decline" in r["title"]],
+                f"Calibrated risk at or above {params.t_high * 100:.1f}% decline boundary.",
+            )
 
     # 2. Flag & eligibility rule attributions (from tags)
     for f in flags:
@@ -720,6 +727,7 @@ def recommend(
     ) or extraction.get("reason") in ("no_text", "invalid_output", "api_error", "extract_error")
     has_any_issue = bool(flags) or bool(failed_elig) or (not form_valid) or bool(state.get("errors"))
 
+    policy_reason: str | None = None
     if not form_valid:
         recommendation = "manual_review"
     elif has_injection:
@@ -727,6 +735,12 @@ def recommend(
         _add_rules(
             find_rules_by_tags(policy_rules, {"escalation", "manual_review"}),
             "Quarantined document requires senior security review.",
+        )
+    elif coverage_gated:
+        recommendation = "manual_review"
+        policy_reason = "insufficient_model_inputs"
+        rule_reasons["insufficient_model_inputs"] = (
+            "Model input coverage is below the configured minimum threshold; numeric risk is not presented."
         )
     elif zone == "high":
         recommendation = "recommend_decline"
@@ -745,7 +759,7 @@ def recommend(
     else:
         recommendation = "manual_review"
 
-    if zone == "low" and recommendation != "approve_eligible":
+    if not coverage_gated and zone == "low" and recommendation != "approve_eligible":
         _add_rules(
             find_rules_by_tags(policy_rules, {"verification_override"}),
             "Verification or eligibility findings override an approve-eligible risk score.",
@@ -770,6 +784,7 @@ def recommend(
 
     return {
         "recommendation": recommendation,
+        "reason": policy_reason,
         "requires_second_review": requires_second_review,
         "applicable_rule_ids": applicable_rules,
         "rule_reasons": rule_reasons,
@@ -802,6 +817,7 @@ def extract_node(state: dict[str, Any], deps: AgentRuntime) -> dict[str, Any]:
             slip_path,
             client=deps.get_llm_client(),
             prompt_version="PROMPT_V1",
+            redact_pii=deps.redact_pii_before_llm,
         )
         ext_dict = {
             "status": res.status,
@@ -951,17 +967,34 @@ def score_node(state: dict[str, Any], deps: AgentRuntime) -> dict[str, Any]:
             categories_map=cats,
             params=deps.params,
         )
+        supplied_inputs_count = int(row_df.iloc[0].notna().sum())
+        total_model_features = len(feature_names)
+        input_coverage = (
+            round(supplied_inputs_count / total_model_features, 6)
+            if total_model_features > 0
+            else 0.0
+        )
+        coverage_gated = input_coverage < float(deps.min_input_coverage)
+        score_status = "insufficient_inputs" if coverage_gated else "scored"
 
         if deps.fake_scorer is not None:
-            scored = deps.fake_scorer(row_df)
+            scored = dict(deps.fake_scorer(row_df))
+            scored.setdefault("input_coverage", input_coverage)
+            scored.setdefault("supplied_inputs_count", supplied_inputs_count)
+            scored.setdefault("total_model_features", total_model_features)
+            scored["score_status"] = score_status
+            if coverage_gated:
+                scored["risk_hidden"] = True
             return {
                 "score": scored,
                 "trace": [
                     {
                         "node": "score",
                         "duration_ms": round((time.monotonic() - t0) * 1000.0, 2),
-                        "zone": scored.get("zone"),
-                        "calibrated_probability": scored.get("calibrated_probability"),
+                        "zone": "unavailable" if coverage_gated else scored.get("zone"),
+                        "calibrated_probability": None if coverage_gated else scored.get("calibrated_probability"),
+                        "score_status": score_status,
+                        "input_coverage": input_coverage,
                     }
                 ],
             }
@@ -983,6 +1016,11 @@ def score_node(state: dict[str, Any], deps: AgentRuntime) -> dict[str, Any]:
             "calibrator_version": str(thresholds.get("calibrator_file", "calibrator_isotonic.joblib")),
             "t_low": float(thresholds["t_low"]),
             "t_high": float(thresholds["t_high"]),
+            "input_coverage": input_coverage,
+            "supplied_inputs_count": supplied_inputs_count,
+            "total_model_features": total_model_features,
+            "score_status": score_status,
+            "risk_hidden": coverage_gated,
         }
         return {
             "score": score_dict,
@@ -990,8 +1028,10 @@ def score_node(state: dict[str, Any], deps: AgentRuntime) -> dict[str, Any]:
                 {
                     "node": "score",
                     "duration_ms": round((time.monotonic() - t0) * 1000.0, 2),
-                    "zone": zone,
-                    "calibrated_probability": round(cal_prob, 6),
+                    "zone": "unavailable" if coverage_gated else zone,
+                    "calibrated_probability": None if coverage_gated else round(cal_prob, 6),
+                    "score_status": score_status,
+                    "input_coverage": input_coverage,
                 }
             ],
         }

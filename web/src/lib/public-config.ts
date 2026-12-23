@@ -29,6 +29,9 @@ export const DEFAULT_PUBLIC_CONFIG: PublicConfig = {
   },
   product_name: "LendSense",
   product_version: "0.21.0",
+  visibility_scope: "all",
+  min_input_coverage: 0,
+  document_retention_days: 0,
 };
 
 export function usePublicConfig(overrideConfig?: PublicConfig): PublicConfig {

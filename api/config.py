@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from dotenv import load_dotenv
 
+from api.crypto import parse_encryption_keyring
 from api.migrations_runner import validate_schema_name
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -163,6 +164,13 @@ class Settings:
     password_require_special: bool = True
     password_denylist_enabled: bool = True
     audit_pii_key: str = ""
+    document_encryption_key: str = ""
+    document_encryption_key_id: str = "k1"
+    document_encryption_keyring: str = ""
+    document_retention_days: int = 0
+    visibility_scope: Literal["all", "own_and_assigned"] = "all"
+    min_input_coverage: float = 0.0
+    redact_pii_before_llm: bool = True
 
     def __repr__(self) -> str:
         return (
@@ -263,6 +271,21 @@ def validate_startup_config(settings: Settings) -> Settings:
             raise ValueError("Refusing production startup: DEMO_LOGIN_HINT must be false in production.")
         if settings.samples_enabled:
             raise ValueError("Refusing production startup: SAMPLES_ENABLED must be false in production.")
+        if not settings.document_encryption_key.strip():
+            raise ValueError("Refusing production startup: DOCUMENT_ENCRYPTION_KEY is required in production.")
+
+    if settings.document_encryption_key.strip() or settings.document_encryption_keyring.strip():
+        parse_encryption_keyring(
+            primary_key_b64=settings.document_encryption_key,
+            primary_key_id=settings.document_encryption_key_id,
+            retired_keyring_raw=settings.document_encryption_keyring,
+        )
+    if settings.document_retention_days < 0:
+        raise ValueError("DOCUMENT_RETENTION_DAYS must be >= 0.")
+    if settings.visibility_scope not in ("all", "own_and_assigned"):
+        raise ValueError(f"Unsupported VISIBILITY_SCOPE: {settings.visibility_scope!r}")
+    if not (0.0 <= settings.min_input_coverage <= 1.0):
+        raise ValueError("MIN_INPUT_COVERAGE must be between 0.0 and 1.0.")
 
     if any(origin == "*" for origin in settings.cors_origins):
         raise ValueError("CORS_ORIGINS cannot include wildcard '*'.")
@@ -497,5 +520,23 @@ def load_settings(
             _get("PASSWORD_DENYLIST_ENABLED"), name="PASSWORD_DENYLIST_ENABLED", default=True
         ),
         audit_pii_key=str(_get("AUDIT_PII_KEY") or ""),
+        document_encryption_key=str(_get("DOCUMENT_ENCRYPTION_KEY") or ""),
+        document_encryption_key_id=str(_get("DOCUMENT_ENCRYPTION_KEY_ID") or "k1").strip() or "k1",
+        document_encryption_keyring=str(_get("DOCUMENT_ENCRYPTION_KEYRING") or ""),
+        document_retention_days=_parse_int(
+            _get("DOCUMENT_RETENTION_DAYS"),
+            name="DOCUMENT_RETENTION_DAYS",
+            default=0 if is_demo else 90,
+            min_value=0,
+        ),
+        visibility_scope=str(
+            _get("VISIBILITY_SCOPE") or ("all" if is_demo else "own_and_assigned")
+        ).strip().lower(),  # type: ignore[arg-type]
+        min_input_coverage=float(
+            str(_get("MIN_INPUT_COVERAGE") if _get("MIN_INPUT_COVERAGE") not in (None, "") else (0.0 if is_demo else 0.5)).strip()
+        ),
+        redact_pii_before_llm=_parse_bool(
+            _get("REDACT_PII_BEFORE_LLM"), name="REDACT_PII_BEFORE_LLM", default=True
+        ),
     )
     return validate_startup_config(settings)

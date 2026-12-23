@@ -52,6 +52,9 @@ def scrub_sensitive_text(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
         os.getenv("JWT_SECRET", ""),
         os.getenv("API_GATEWAY_KEY", ""),
         os.getenv("ARTIFACTS_GITHUB_TOKEN", ""),
+        os.getenv("DOCUMENT_ENCRYPTION_KEY", ""),
+        os.getenv("DOCUMENT_ENCRYPTION_KEYRING", ""),
+        os.getenv("AUDIT_PII_KEY", ""),
         *[s for s in extra_secrets if s],
     ]
     cleaned = redact_db_secrets(

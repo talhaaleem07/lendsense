@@ -167,3 +167,24 @@ $env:CHECK_PASSWORD="<test-officer-password>"
 2. **Render Singapore free-tier cold-start & artifact download latency:** Exact end-to-end wake + GitHub Release download duration on Render free CPU (`0.1` vCPU) cannot be measured offline and is unverified until Step 9 runs.
 3. **Vercel `sin1` region on Hobby plan:** Vercel Hobby docs confirm single-region selection and `regions: ["sin1"]` in `vercel.json`; whether your specific Vercel account/plan honours `sin1` without project-settings override should be verified in Vercel Project Settings -> Functions after import.
 4. **Vercel Fluid Compute `maxDuration: 60`:** Verified Hobby Fluid compute supports up to `300 s`, and `src/app/api/bff/[...path]/route.ts` exports `maxDuration = 60`; actual upstream timeout behaviour under Render cold-start is unverified until Step 9.
+
+---
+
+## P2b Production Encryption & Environment Setup
+
+1. **Generate a 32-byte AES-256-GCM key** (never print or commit it):
+   ```powershell
+   python -c "import os, base64; print(base64.b64encode(os.urandom(32)).decode())"
+   ```
+   Set `DOCUMENT_ENCRYPTION_KEY=<generated>` and `DOCUMENT_ENCRYPTION_KEY_ID=k1` in the production Render environment.
+2. **Rotate keys without downtime:**
+   - Generate a new key (`k2`), set `DOCUMENT_ENCRYPTION_KEY=<new_k2>`, `DOCUMENT_ENCRYPTION_KEY_ID=k2`, and keep `k1` in `DOCUMENT_ENCRYPTION_KEYRING=k1:<old_k1>,k2:<new_k2>` until all `k1` documents expire or are purged.
+3. **Production startup flags (separate production service):**
+   - `DEPLOYMENT_MODE=production`
+   - `PRODUCTION_ACK_LLM_DATA=I_CONFIRM_PAID_NO_TRAINING_LLM`
+   - `PRODUCTION_ACK_PII=I_CONFIRM_PII_CONTROLS`
+   - `VISIBILITY_SCOPE=own_and_assigned`, `DOCUMENT_RETENTION_DAYS=90`, `MIN_INPUT_COVERAGE=0.5`, `REDACT_PII_BEFORE_LLM=true`
+4. **Apply migration 005** on the target schema before deploying:
+   ```powershell
+   python -m api.manage migrate
+   ```
