@@ -202,7 +202,6 @@ export function AppShell({
             </div>
 
             <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
-              <ThemeToggle className="hidden sm:inline-flex" />
               <Badge
                 tone={isProdMode ? "info" : "warning"}
                 icon={
@@ -248,6 +247,11 @@ export function AppShell({
                         <RoleBadge role={officer.role} />
                       </div>
                     </div>
+                    <div className="flex items-center justify-between gap-2 px-3 py-2">
+                      <span className="text-xs font-medium text-muted">Theme</span>
+                      <ThemeToggle />
+                    </div>
+                    <DropdownMenu.Separator className="my-1 h-px bg-border" />
                     <DropdownMenu.Item asChild>
                       <Link
                         href="/account/password"
