@@ -1223,6 +1223,8 @@ export function ApplicationDetailView({
               <LazyReviewTabPanel
                 applicationId={applicationId}
                 appStatus={detail.status}
+                applicantName={detail.full_name}
+                requestedLoanAmount={detail.requested_loan_amount}
                 latestDecision={detail.latest_decision}
                 officerId={officerId}
                 officerRole={officerRole}

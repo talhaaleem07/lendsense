@@ -228,3 +228,11 @@ Playwright specs `web/e2e/e1..e4*.spec.ts` and harness `web/scripts/e2e.mjs` →
 - **Applications List (`/applications`):** `PageHeader` with live total count, `"My queue"` quick filter, server-side `q`/`status`/`zone`/`sort` controls, pagination, `ResponsiveTable` (sticky desktop table + mobile cards), `Tooltip` absolute PKT timestamps, and scoring auto-refresh.
 - **New Application (`/applications/new`):** 4-step `Stepper` (`Applicant`, `Loan`, `Employment & inputs`, `Review & create`), per-step `zod` validation, PKR display formatting, memory-only unsaved guard, `/config`-gated sample loader, and live `n of 205` model-input coverage counter.
 - **Detail & Document/Assistant (`/applications/[id]`):** Sticky header + 5-stage workflow `Stepper`, `"What happens next"` & `KeyValue` Summary cards, `/config`-driven Document upload requirements + progress bar + full P2a error mapping, BFF-streamed `"Open document"` (`GET /applications/{id}/documents/{version}/file`), and 5-step Assistant progress panel.
+
+
+---
+
+## 12. P6 Review, Decision/Four-Eyes, Audit & Admin
+
+- **Review & Decision (`ReviewTabPanel.tsx`, `DecisionPanel.tsx`):** Sticky summary header + section anchors (`Verification`, `Risk`, `Factors`, `Policy`, `Memo`), desktop 2-column layout (`Findings` left, sticky `DecisionPanel` right), mobile sticky bottom bar opening `DecisionPanel` in a Radix `Dialog` sheet, four-eyes `Stepper`, confirmation `Dialog`, and `Toast` with `audit_id`.
+- **Audit & Admin (`AuditTabPanel.tsx`, `AdminAuditView.tsx`, `AdminMonitoringPanel.tsx`):** Category-filtered Audit timeline with whitelisted expandable details; tabbed `/admin` (`Overview`, lazy `Monitoring` with inline SVG latency/PSI bars, `Users`, and read-only `Settings` from `/config`).

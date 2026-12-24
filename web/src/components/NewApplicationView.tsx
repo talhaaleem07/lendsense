@@ -358,7 +358,10 @@ export function NewApplicationView({ configOverride }: { configOverride?: Public
       });
       pushToast(`Application ${res.data.application_id} created.`, "success");
       router.push(`/applications/${res.data.application_id}`);
+      return;
     } catch (err: unknown) {
+      submittingRef.current = false;
+      setSubmitting(false);
       if (err instanceof BffClientError) {
         if (err.status === 429) {
           setRateLimitSeconds(err.retryAfterSeconds ?? 30);
@@ -386,9 +389,6 @@ export function NewApplicationView({ configOverride }: { configOverride?: Public
       } else {
         setSummaryError("Unable to create application right now.");
       }
-    } finally {
-      submittingRef.current = false;
-      setSubmitting(false);
     }
   };
 
@@ -720,12 +720,13 @@ export function NewApplicationView({ configOverride }: { configOverride?: Public
               </div>
 
               {step < 3 ? (
-                <Button type="button" onClick={handleNext}>
+                <Button key="btn-next" type="button" onClick={handleNext}>
                   <span>Continue</span>
                   <ChevronRight className="h-4 w-4" aria-hidden="true" />
                 </Button>
               ) : (
                 <Button
+                  key="btn-submit"
                   type="submit"
                   loading={submitting}
                   loadingLabel="Creating..."

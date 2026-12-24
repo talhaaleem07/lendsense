@@ -33,3 +33,21 @@
    - `Document & Scoring` tab with `/config`-driven requirements list, keyboard-accessible drag-and-drop PDF dropzone, upload progress bar, full P2a/P5 API error mapping, version history with `"Open document"` streaming links (`/api/bff/applications/{id}/documents/{version}/file`), and a 5-step Assistant progress panel (`Queued`, `Reading document`, `Verifying`, `Scoring`, `Drafting memo`) with retry and quota/cold-start handling.
 4. **Screenshots (`reports/ui_redesign/p5-*.png`):**
    - Captured on the real FastAPI + Next.js stack (temporary Postgres `smoke_*` schema, Microsoft Edge) across desktop (`1280x800`) and mobile (`390x844`): `p5-list-desktop.png`, `p5-list-mobile.png`, `p5-wizard-step1-desktop.png`, `p5-wizard-summary-desktop.png`, `p5-detail-summary-desktop.png`, `p5-detail-document-desktop.png`, `p5-detail-document-mobile.png`, `p5-detail-assistant-desktop.png`.
+
+
+---
+
+## P6 Overhaul Notes (Review, Decision/Four-Eyes, Audit & Admin)
+
+1. **Review Tab & Decision Flow (`ReviewTabPanel.tsx`, `DecisionPanel.tsx`):**
+   - Sticky Review summary header (applicant name, requested loan amount, recommendation chip, calibrated risk number + zone chip, coverage chip) and section anchor navigation (`Verification`, `Risk`, `Factors`, `Policy`, `Memo`).
+   - Desktop two-column grid (`Findings` left, sticky `DecisionPanel` right) and mobile (`<1024px`) sticky bottom action bar opening `DecisionPanel` inside a Radix `Dialog` bottom sheet (`pb-20 lg:pb-0` so content is never hidden).
+   - Verification checklist with status icon + text (`Pass`/`Attention`/`Blocking`/`Unavailable`), declared vs verified income, clickable rule chips opening lazy `RuleDetailDialog`, and quarantine shown strictly as the fixed sentence (`"Document contained instruction-like text and was quarantined."`).
+   - Refined Risk SVG zone bar (`13.2%` / `29.0%` from `/policy/rules`), `"The risk number comes only from the credit model, never from an LLM."` caveat, demo caveat in demo mode, and gated `"Not enough inputs to assess"` state (`score_status === "insufficient_inputs"`).
+   - Top-5 TreeSHAP bars with `Tooltip` raw feature names and `"Associations in the model, not causes."` note; collapsible `"Rules applied (deterministic)"` and `"Related rules retrieved (supporting evidence)"` policy groups; readable Memo with `AI draft`/`Template` badge, `Copy` button, and collapsible processing notes.
+   - `DecisionPanel`: Four-eyes progress `Stepper` (`First decision -> Second review -> Completed`), action selector marking recommended action, live character counter (`0 / 1000`), confirmation `Dialog`, `Toast` with `audit_id`, calm inline refusals (`decision_refused`, `403`, `409`) with focus management, double-submit `submittingRef` guard, and clear read-only explanations.
+2. **Audit & Admin (`AuditTabPanel.tsx`, `AdminAuditView.tsx`, `AdminMonitoringPanel.tsx`):**
+   - `AuditTabPanel`: Category filter pills (`All`, `Documents`, `Assistant`, `Decisions`, `Security`), event-type icons, `Tooltip` PKT + relative timestamps, sequence `#seq` + short hash prefix, and expandable whitelisted details (`SAFE_PAYLOAD_KEYS`).
+   - `/admin`: `Tabs` (`Overview`, lazy `Monitoring` with `Stat` cards and inline SVG latency/PSI bars, `Users` embedding `AdminUsersView`, and read-only `Settings` from `/config` with zero secrets).
+3. **Screenshots (`reports/ui_redesign/p6-*.png`):**
+   - Captured on the real FastAPI + Next.js stack (temporary Postgres `smoke_*` schema, Microsoft Edge): `p6-review-desktop.png`, `p6-review-mobile.png`, `p6-decision-card.png`, `p6-refusal.png`, `p6-second-review-stepper.png`, `p6-audit-timeline.png`, `p6-admin-overview.png`, `p6-admin-monitoring.png`, `p6-admin-users.png`.

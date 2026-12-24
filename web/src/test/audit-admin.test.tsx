@@ -377,7 +377,8 @@ describe("AuditTabPanel, Detail Timeline Enrichment, and AdminAuditView", () => 
 
     render(<AdminAuditView />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Refresh metrics/i }));
+    fireEvent.click(screen.getByRole("tab", { name: "Monitoring" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Refresh metrics/i }));
     expect(await screen.findByText("/applications/{application_id}/score")).toBeInTheDocument();
     expect(screen.getByText("123.4 s")).toBeInTheDocument();
     expect(screen.getByText("182.5 MB")).toBeInTheDocument();

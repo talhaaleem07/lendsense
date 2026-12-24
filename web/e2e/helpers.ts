@@ -77,7 +77,8 @@ export async function loginAndLand(page: Page, key: OfficerKey, landing: RegExp 
 }
 
 export async function logout(page: Page): Promise<void> {
-  await page.getByRole("button", { name: /Log out/ }).click();
+  await page.getByRole("button", { name: /Account menu/i }).click();
+  await page.getByRole("menuitem", { name: /Sign out/i }).click();
   await expect(page).toHaveURL(/\/login/);
 }
 
@@ -87,6 +88,12 @@ export async function createFromSample(page: Page, sampleId: string, screenshotN
   await page.getByLabel("Load a fictional sample").selectOption(sampleId);
   await expect(page.getByLabel("Full name")).not.toHaveValue("");
   if (screenshotName) await shot(page, screenshotName, { fullPage: true });
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByLabel(/Requested loan amount/i)).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByLabel(/Employer name/i)).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("button", { name: /^Create application$/ })).toBeVisible();
   await page.getByRole("button", { name: /^Create application$/ }).click();
   await expect(page).toHaveURL(/\/applications\/APP-[0-9A-Fa-f]{8}$/, { timeout: 45_000 });
   const id = page.url().split("/").pop();

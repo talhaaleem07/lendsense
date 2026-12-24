@@ -5,13 +5,11 @@ import { AlertCircle, CheckCircle2, Lock, Send } from "lucide-react";
 import { clsx } from "clsx";
 import { bffRequest, BffClientError, isServerUnavailableError } from "@/lib/client-api";
 import {
+  APPLICATION_STATUS_LABELS,
   formatKarachiDateTime,
   HUMAN_ACTION_LABELS,
   RECOMMENDATION_LABELS,
   RECOMMENDATION_TO_HUMAN_ACTION,
-} from "@/lib/format";
-import {
-  APPLICATION_STATUS_LABELS,
 } from "@/lib/format";
 import {
   DecisionRequestSchema,
@@ -22,9 +20,9 @@ import {
   type ReviewPacket,
 } from "@/lib/schemas";
 import { Button } from "@/components/ui/Button";
-import { Badge, Card, StatusBadge } from "@/components/ui/DataDisplay";
+import { Badge, Card, StatusBadge, Stepper } from "@/components/ui/DataDisplay";
 import { Textarea } from "@/components/ui/FormControls";
-import { Dialog, useToast } from "@/components/ui/Interactive";
+import { Alert, Dialog, useToast } from "@/components/ui/Interactive";
 
 const MAX_REASON_LEN = 1000;
 
@@ -66,6 +64,7 @@ export function DecisionPanel({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [lastOutcome, setLastOutcome] = useState<DecisionResult | null>(null);
 
+  const submittingRef = useRef(false);
   const errorBannerRef = useRef<HTMLDivElement | null>(null);
 
   const flagSet = new Set(review.flags.map((f) => f.flag));
@@ -125,6 +124,44 @@ export function DecisionPanel({
   const reasonTrimmedLen = reason.trim().length;
   const reasonOverLimit = reason.length > MAX_REASON_LEN;
 
+  const showFourEyesStepper = Boolean(
+    review.requires_second_review ||
+      firstReview ||
+      secondReview ||
+      status === "awaiting_second_review"
+  );
+
+  const fourEyesSteps: Array<{
+    id: string;
+    label: string;
+    status: "done" | "current" | "upcoming";
+  }> = [
+    {
+      id: "first",
+      label: "First decision",
+      status: firstReview ? "done" : status === "pending_review" ? "current" : "done",
+    },
+    {
+      id: "second",
+      label: "Second review",
+      status: secondReview
+        ? "done"
+        : status === "awaiting_second_review"
+          ? "current"
+          : firstReview
+            ? "done"
+            : "upcoming",
+    },
+    {
+      id: "completed",
+      label: "Completed",
+      status:
+        status === "decided" || status === "escalated" || status === "documents_requested"
+          ? "done"
+          : "upcoming",
+    },
+  ];
+
   const handleOpenConfirm = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setSubmitError(null);
@@ -146,7 +183,8 @@ export function DecisionPanel({
   };
 
   const handleConfirmedSubmit = async () => {
-    if (!selectedAction || submitting || rateLimitSeconds > 0) return;
+    if (!selectedAction || submitting || submittingRef.current || rateLimitSeconds > 0) return;
+    submittingRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
 
@@ -165,10 +203,11 @@ export function DecisionPanel({
       setLastOutcome(res.data);
       setReason("");
       setSelectedAction("");
+      const auditSuffix = res.data.audit_id ? ` (Audit: ${res.data.audit_id})` : "";
       pushToast(
         res.data.status === "awaiting_second_review"
-          ? "First review recorded. Case is awaiting second senior review."
-          : `Decision recorded: ${APPLICATION_STATUS_LABELS[res.data.status] ?? res.data.status}`,
+          ? `First review recorded. Case is awaiting second senior review.${auditSuffix}`
+          : `Decision recorded: ${APPLICATION_STATUS_LABELS[res.data.status] ?? res.data.status}${auditSuffix}`,
         "success"
       );
       await onDecisionRecorded(res.data);
@@ -189,6 +228,7 @@ export function DecisionPanel({
       }
       window.setTimeout(() => errorBannerRef.current?.focus(), 0);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -200,19 +240,28 @@ export function DecisionPanel({
       className="no-print"
     >
       <div className="space-y-4">
+        {showFourEyesStepper && (
+          <div className="rounded-lg border border-border bg-subtle p-3">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted">
+              Four-eyes workflow
+            </p>
+            <Stepper steps={fourEyesSteps} />
+          </div>
+        )}
+
         {lastOutcome && (
           <div
             role="status"
             aria-live="polite"
-            className="flex items-start gap-2.5 rounded-md border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-950"
+            className="flex items-start gap-2.5 rounded-lg border border-[var(--success-border)] bg-[var(--success-bg)] px-4 py-3 text-sm text-[var(--success-fg)]"
           >
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <div>
               <p className="font-semibold">
                 Decision submitted — status now &ldquo;
                 {APPLICATION_STATUS_LABELS[lastOutcome.status] ?? lastOutcome.status}&rdquo;
               </p>
-              <p className="mt-0.5 text-xs text-emerald-900">
+              <p className="mt-0.5 text-xs">
                 Action: {HUMAN_ACTION_LABELS[lastOutcome.action] ?? lastOutcome.action}
                 {lastOutcome.audit_id ? ` • Audit ID: ${lastOutcome.audit_id}` : ""}
               </p>
@@ -221,7 +270,7 @@ export function DecisionPanel({
         )}
 
         {firstReview && (
-          <div className="rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+          <div className="rounded-lg border border-[var(--warning-border)] bg-[var(--warning-bg)] p-4 text-sm text-[var(--warning-fg)]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="font-semibold">First Review Summary</p>
               <Badge tone="warning">
@@ -230,25 +279,23 @@ export function DecisionPanel({
             </div>
             <dl className="mt-2 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
               <div>
-                <dt className="text-amber-800">First Officer ID</dt>
-                <dd className="font-mono font-semibold text-amber-950">{firstReview.officer_id}</dd>
+                <dt className="opacity-80">First Officer ID</dt>
+                <dd className="font-mono font-semibold">{firstReview.officer_id}</dd>
               </div>
               <div>
-                <dt className="text-amber-800">Recorded At</dt>
-                <dd className="tabular-nums text-amber-950">
-                  {formatKarachiDateTime(firstReview.decided_at)}
-                </dd>
+                <dt className="opacity-80">Recorded At</dt>
+                <dd className="tabular-nums">{formatKarachiDateTime(firstReview.decided_at)}</dd>
               </div>
               <div className="sm:col-span-2">
-                <dt className="text-amber-800">Written Rationale</dt>
-                <dd className="mt-0.5 whitespace-pre-wrap text-amber-950">{firstReview.reason}</dd>
+                <dt className="opacity-80">Written Rationale</dt>
+                <dd className="mt-0.5 whitespace-pre-wrap">{firstReview.reason}</dd>
               </div>
             </dl>
           </div>
         )}
 
         {secondReview && (
-          <div className="rounded-md border border-emerald-300 bg-emerald-50 p-4 text-sm text-emerald-950">
+          <div className="rounded-lg border border-[var(--success-border)] bg-[var(--success-bg)] p-4 text-sm text-[var(--success-fg)]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="font-semibold">Second Review Summary (Final Sign-Off)</p>
               <Badge tone="success">
@@ -257,18 +304,16 @@ export function DecisionPanel({
             </div>
             <dl className="mt-2 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
               <div>
-                <dt className="text-emerald-800">Second Officer ID</dt>
-                <dd className="font-mono font-semibold text-emerald-950">{secondReview.officer_id}</dd>
+                <dt className="opacity-80">Second Officer ID</dt>
+                <dd className="font-mono font-semibold">{secondReview.officer_id}</dd>
               </div>
               <div>
-                <dt className="text-emerald-800">Recorded At</dt>
-                <dd className="tabular-nums text-emerald-950">
-                  {formatKarachiDateTime(secondReview.decided_at)}
-                </dd>
+                <dt className="opacity-80">Recorded At</dt>
+                <dd className="tabular-nums">{formatKarachiDateTime(secondReview.decided_at)}</dd>
               </div>
               <div className="sm:col-span-2">
-                <dt className="text-emerald-800">Written Rationale</dt>
-                <dd className="mt-0.5 whitespace-pre-wrap text-emerald-950">{secondReview.reason}</dd>
+                <dt className="opacity-80">Written Rationale</dt>
+                <dd className="mt-0.5 whitespace-pre-wrap">{secondReview.reason}</dd>
               </div>
             </dl>
           </div>
@@ -277,20 +322,18 @@ export function DecisionPanel({
         {readOnlyTitle ? (
           <div
             role="status"
-            className="flex items-start gap-2.5 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-800"
+            className="flex items-start gap-2.5 rounded-lg border border-border bg-subtle px-4 py-3 text-sm text-primary"
           >
-            <Lock className="mt-0.5 h-4 w-4 shrink-0 text-slate-600" aria-hidden="true" />
+            <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
             <div className="space-y-1">
-              <p className="font-semibold text-slate-900">{readOnlyTitle}</p>
-              <p className="text-xs text-slate-600">{readOnlyMessage}</p>
+              <p className="font-semibold text-primary">{readOnlyTitle}</p>
+              <p className="text-xs text-muted">{readOnlyMessage}</p>
               {latestDecision && (
-                <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-slate-700">
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-muted">
                   <span>Current outcome:</span>
                   <StatusBadge status={latestDecision.status} />
                   {latestDecision.audit_id && (
-                    <span className="font-mono text-slate-600">
-                      Audit: {latestDecision.audit_id}
-                    </span>
+                    <span className="font-mono text-muted">Audit: {latestDecision.audit_id}</span>
                   )}
                 </div>
               )}
@@ -304,9 +347,9 @@ export function DecisionPanel({
                 tabIndex={-1}
                 role="alert"
                 aria-live="assertive"
-                className="flex items-start gap-2 rounded-md border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-900"
+                className="flex items-start gap-2 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3.5 py-2.5 text-sm text-[var(--danger-fg)] focus:outline-none focus:ring-2 focus:ring-accent"
               >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <div>
                   <p className="font-semibold">Decision refused</p>
                   <p className="mt-0.5 text-xs sm:text-sm">{submitError}</p>
@@ -314,26 +357,27 @@ export function DecisionPanel({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-700">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-subtle px-3.5 py-2 text-xs text-muted">
               <span>
-                Acting Officer: <strong className="font-mono text-slate-900">{officerId || "session"}</strong> (
+                Acting Officer:{" "}
+                <strong className="font-mono text-primary">{officerId || "session"}</strong> (
                 {officerRole.replace("_", " ")})
               </span>
-              <span>Derived from verified Bearer JWT session</span>
+              <span>Verified Bearer JWT session</span>
             </div>
 
             {officerRole === "officer" && (ruleSet.has("R-3.1") || ruleSet.has("R-3.5")) && (
-              <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
-                Policy note: granting an approval exception for tenure (R-3.1) or debt-burden ratio
-                (R-3.5) requires a senior_officer (R-10.1).
-              </p>
+              <Alert tone="warning" title="Senior officer required for policy exception">
+                Granting an approval exception for tenure (R-3.1) or debt-burden ratio (R-3.5)
+                requires a senior_officer (R-10.1).
+              </Alert>
             )}
 
             <fieldset className="space-y-2">
-              <legend className="text-sm font-medium text-slate-900">
-                Select action <span className="text-rose-700">*</span>
+              <legend className="text-sm font-medium text-primary">
+                Select action <span className="text-[var(--danger-fg)]">*</span>
               </legend>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2">
                 {HUMAN_ACTION_VALUES.map((act) => {
                   const checked = selectedAction === act;
                   const isRecommended = expectedAction === act;
@@ -341,10 +385,10 @@ export function DecisionPanel({
                     <label
                       key={act}
                       className={clsx(
-                        "flex cursor-pointer items-start gap-2.5 rounded-md border p-3 transition-colors",
+                        "flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 transition-colors duration-150",
                         checked
-                          ? "border-blue-700 bg-blue-50/70"
-                          : "border-slate-200 bg-white hover:border-slate-300"
+                          ? "border-accent bg-[var(--info-bg)]"
+                          : "border-border bg-surface hover:border-border-strong hover:bg-subtle/50"
                       )}
                     >
                       <input
@@ -356,14 +400,14 @@ export function DecisionPanel({
                           setSelectedAction(act);
                           setSubmitError(null);
                         }}
-                        className="mt-1 h-4 w-4 text-blue-700"
+                        className="mt-1 h-4 w-4 accent-[var(--accent)]"
                       />
                       <span className="flex-1 text-sm">
-                        <span className="flex flex-wrap items-center gap-2 font-semibold text-slate-900">
+                        <span className="flex flex-wrap items-center gap-2 font-semibold text-primary">
                           <span>{HUMAN_ACTION_LABELS[act]}</span>
                           {isRecommended && <Badge tone="info">Matches assistant</Badge>}
                         </span>
-                        <span className="mt-0.5 block text-xs text-slate-600">
+                        <span className="mt-0.5 block text-xs text-muted">
                           {ACTION_DESCRIPTIONS[act]}
                         </span>
                       </span>
@@ -375,7 +419,11 @@ export function DecisionPanel({
 
             <div>
               <Textarea
-                label={needsReasonHint ? "Written rationale (required)" : "Written rationale (optional when confirming)"}
+                label={
+                  needsReasonHint
+                    ? "Written rationale (required)"
+                    : "Written rationale (optional when confirming)"
+                }
                 name="decision_reason"
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
@@ -386,15 +434,15 @@ export function DecisionPanel({
                   needsOverrideWordHint
                     ? 'Guidance: approving against "request_documents" or quarantine is refused unless the rationale explicitly records a valid override.'
                     : needsReasonHint
-                    ? "Guidance: written rationale is required whenever overriding the recommendation or recording a second review (R-8.2)."
-                    : "Optional when matching the assistant recommendation; required for any override or second review."
+                      ? "Guidance: written rationale is required whenever overriding the recommendation or recording a second review (R-8.2)."
+                      : "Optional when matching the assistant recommendation; required for any override or second review."
                 }
                 error={reasonOverLimit ? "Maximum 1000 characters allowed." : undefined}
               />
               <p
                 className={clsx(
                   "mt-1 text-right text-xs tabular-nums",
-                  reasonOverLimit ? "font-semibold text-rose-700" : "text-slate-500"
+                  reasonOverLimit ? "font-semibold text-[var(--danger-fg)]" : "text-muted"
                 )}
               >
                 {reason.length} / {MAX_REASON_LEN} characters ({reasonTrimmedLen} trimmed)
@@ -405,6 +453,7 @@ export function DecisionPanel({
               <Button
                 type="submit"
                 disabled={submitting || rateLimitSeconds > 0 || reasonOverLimit}
+                className="w-full sm:w-auto"
               >
                 <Send className="h-4 w-4" aria-hidden="true" />
                 <span>Submit decision</span>
@@ -423,29 +472,29 @@ export function DecisionPanel({
         maxWidthClass="max-w-lg"
       >
         <div className="space-y-4 text-sm">
-          <p className="text-slate-700">
+          <p className="text-muted">
             Review the decision summary below before recording it to the immutable audit trail.
           </p>
-          <dl className="space-y-2.5 rounded-md border border-slate-200 bg-slate-50 p-3.5 text-xs">
+          <dl className="space-y-2.5 rounded-lg border border-border bg-subtle p-3.5 text-xs">
             <div className="flex justify-between gap-2">
-              <dt className="text-slate-500">System Recommendation</dt>
-              <dd className="font-semibold text-slate-900">
+              <dt className="text-muted">System Recommendation</dt>
+              <dd className="font-semibold text-primary">
                 {RECOMMENDATION_LABELS[review.recommendation] ?? review.recommendation}
               </dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="text-slate-500">Chosen Action</dt>
-              <dd className="font-semibold text-slate-900">
+              <dt className="text-muted">Chosen Action</dt>
+              <dd className="font-semibold text-primary">
                 {selectedAction ? HUMAN_ACTION_LABELS[selectedAction] : "—"}
               </dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="text-slate-500">Acting Officer (JWT)</dt>
-              <dd className="font-mono font-semibold text-slate-900">{officerId}</dd>
+              <dt className="text-muted">Acting Officer (JWT)</dt>
+              <dd className="font-mono font-semibold text-primary">{officerId}</dd>
             </div>
             <div>
-              <dt className="text-slate-500">Written Reason</dt>
-              <dd className="mt-1 whitespace-pre-wrap rounded border border-slate-200 bg-white p-2 text-slate-800">
+              <dt className="text-muted">Written Reason</dt>
+              <dd className="mt-1 whitespace-pre-wrap rounded border border-border bg-surface p-2 text-primary">
                 {reason.trim() || "(None entered)"}
               </dd>
             </div>

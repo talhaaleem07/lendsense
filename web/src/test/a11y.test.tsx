@@ -314,7 +314,8 @@ describe("Accessibility Checks (axe-core)", () => {
 
     const { container: admContainer } = render(<AdminAuditView />);
     await screen.findByText("Verify audit chain");
-    fireEvent.click(screen.getByRole("button", { name: /Refresh metrics/i }));
+    fireEvent.click(screen.getByRole("tab", { name: "Monitoring" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Refresh metrics/i }));
     await screen.findByText("/applications");
     fireEvent.click(screen.getByRole("button", { name: /Refresh drift/i }));
     await screen.findByText("calibrated_probability");

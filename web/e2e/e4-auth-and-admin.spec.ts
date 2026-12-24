@@ -6,7 +6,7 @@ test("E4 auth failures, lockout countdown, role guard and admin audit verificati
   const lockUser = creds("E2E_LOCKOUT").username;
   const wrong = `wrong-${Date.now()}-password`;
   await page.goto("/login");
-  await page.getByLabel("Username").fill(lockUser);
+  await page.getByLabel("Email").fill(lockUser);
   await page.locator('input[name="password"]').fill(wrong);
   await page.getByRole("button", { name: /^Sign in$/ }).click();
   await expect(page.getByRole("alert").first()).toBeVisible();
