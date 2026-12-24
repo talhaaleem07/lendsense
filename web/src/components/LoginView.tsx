@@ -11,7 +11,6 @@ import { RateLimitCountdown, useRateLimitCountdown } from "@/components/RateLimi
 import { ServerWakingProvider, useServerStatus } from "@/components/ServerWaking";
 import { BrandWordmark } from "@/components/ui/BrandMark";
 import { Button } from "@/components/ui/Button";
-import { Card } from "@/components/ui/DataDisplay";
 import { Input, PasswordInput } from "@/components/ui/FormControls";
 import { Alert } from "@/components/ui/Interactive";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
@@ -19,7 +18,7 @@ import { ThemeToggle } from "@/components/ui/ThemeToggle";
 function LoginFooter() {
   const { health } = useServerStatus();
   return (
-    <footer className="mt-6 text-center text-xs text-muted tabular-nums">
+    <footer className="mt-6 border-t border-border pt-4 text-center text-xs text-muted tabular-nums">
       {health
         ? `Policy ${health.policy_version} • Model ${health.model_version}`
         : "Checking API status..."}
@@ -141,42 +140,38 @@ function LoginFormInner() {
   return (
     <main
       id="main-content"
-      className="relative mx-auto flex min-h-[100dvh] w-full max-w-6xl flex-col justify-center p-4 sm:p-6"
+      className="mx-auto flex min-h-[100dvh] w-full max-w-5xl items-center justify-center p-4 sm:p-6"
     >
-      <div className="mb-4 flex w-full justify-end">
-        <ThemeToggle />
-      </div>
-      <div className="grid w-full items-stretch gap-6 lg:grid-cols-12 lg:gap-8">
-        {/* Brand & Value Panel (desktop left; stacked cleanly above/compact on mobile) */}
+      <div className="grid w-full grid-cols-1 overflow-hidden rounded-2xl border border-border bg-surface shadow-[var(--shadow-elevated)] lg:grid-cols-12">
+        {/* Left Brand & Value Panel (desktop left; stacked below form on mobile) */}
         <section
           aria-label="About LendSense"
-          className="flex flex-col justify-between space-y-6 rounded-2xl border border-border bg-surface/75 p-6 shadow-[var(--shadow-card)] sm:p-8 lg:col-span-6 lg:p-10"
+          className="order-2 flex flex-col justify-between gap-6 border-t border-border [background:linear-gradient(135deg,var(--bg-subtle)_0%,var(--info-bg)_55%,var(--bg-canvas)_100%)] p-6 sm:p-8 lg:order-1 lg:col-span-7 lg:border-t-0 lg:border-r lg:p-9"
         >
-          <BrandWordmark subtitle="Underwriting Governance Portal" />
-          <div className="space-y-2">
-            <h1 className="text-3xl font-semibold tracking-tight text-primary sm:text-4xl">
-              Credit underwriting built for human accountability
-            </h1>
-            <p className="text-sm leading-relaxed text-secondary">
-              Sign in with your assigned underwriting or administrator account to review borrower
-              applications, verify salary documentation, and record policy-backed decisions.
-            </p>
+          <div className="space-y-4">
+            <BrandWordmark subtitle="Underwriting Governance Portal" />
+            <div className="space-y-2 pt-1">
+              <h1 className="text-2xl font-semibold tracking-tight text-primary sm:text-3xl">
+                Credit underwriting built for human accountability
+              </h1>
+              <p className="text-sm leading-relaxed text-secondary">
+                Sign in with your assigned underwriting or administrator account to review borrower
+                applications, verify salary documentation, and record policy-backed decisions.
+              </p>
+            </div>
           </div>
 
-          <ul className="hidden space-y-4 sm:block">
+          <ul className="space-y-3.5">
             {VALUE_STATEMENTS.map((item) => {
               const Icon = item.icon;
               return (
-                <li
-                  key={item.title}
-                  className="flex items-start gap-3 rounded-xl border border-border bg-surface p-3.5 shadow-xs"
-                >
-                  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--info-bg)] text-[var(--info-fg)]">
+                <li key={item.title} className="flex items-start gap-3">
+                  <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-surface/80 text-accent shadow-xs">
                     <Icon className="h-4 w-4" aria-hidden="true" />
                   </span>
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-sm font-semibold text-primary">{item.title}</p>
-                    <p className="mt-0.5 text-xs leading-relaxed text-muted">{item.body}</p>
+                    <p className="text-xs leading-relaxed text-muted">{item.body}</p>
                   </div>
                 </li>
               );
@@ -184,32 +179,36 @@ function LoginFormInner() {
           </ul>
         </section>
 
-        {/* Sign-in Form Column */}
-        <div className="mx-auto w-full max-w-md lg:col-span-6">
-          {reason === "expired" && (
-            <div className="mb-4">
+        {/* Right Sign-In Panel (shown first on mobile) */}
+        <div className="order-1 flex flex-col justify-between bg-surface p-6 sm:p-8 lg:order-2 lg:col-span-5 lg:p-9">
+          <div className="space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-semibold tracking-tight text-primary">Sign in</h2>
+                <p className="mt-0.5 text-xs text-muted">
+                  Use your LendSense staff email and password.
+                </p>
+              </div>
+              <ThemeToggle className="shrink-0" />
+            </div>
+
+            {reason === "expired" && (
               <Alert tone="warning">
                 Your session has expired or been signed out. Please sign in again.
               </Alert>
-            </div>
-          )}
-          {reason === "password_changed" && (
-            <div className="mb-4">
+            )}
+            {reason === "password_changed" && (
               <Alert tone="success">
                 Your password has been updated. Please sign in with your new password.
               </Alert>
-            </div>
-          )}
+            )}
 
-          {config.demo_mode && demoHintText && (
-            <div className="mb-4">
+            {config.demo_mode && demoHintText && (
               <Alert tone="info" title="Demo environment">
                 <span className="text-xs">{demoHintText}</span>
               </Alert>
-            </div>
-          )}
+            )}
 
-          <Card title="Sign in" description="Use your LendSense staff email and password.">
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4" noValidate>
               {lockoutSeconds > 0 && (
                 <RateLimitCountdown
@@ -271,7 +270,7 @@ function LoginFormInner() {
             </form>
 
             {showForgot && (
-              <div className="mt-4 space-y-3 border-t border-border pt-4">
+              <div className="space-y-3 border-t border-border pt-4">
                 <p className="text-xs font-semibold text-primary">
                   Request a password reset link
                 </p>
@@ -324,7 +323,7 @@ function LoginFormInner() {
                 </div>
               </div>
             )}
-          </Card>
+          </div>
 
           <LoginFooter />
         </div>
