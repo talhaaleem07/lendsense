@@ -60,12 +60,12 @@ export function FormField({
           </span>
         )}
       </label>
+      {children}
       {hint && (
         <p id={hintId} className="text-xs text-muted">
           {hint}
         </p>
       )}
-      {children}
       {error && (
         <p id={errorId} role="alert" className="text-xs font-medium text-[var(--danger-fg)]">
           {error}

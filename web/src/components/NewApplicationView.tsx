@@ -426,41 +426,40 @@ export function NewApplicationView({ configOverride }: { configOverride?: Public
       )}
 
       {config.samples_enabled && (
-        <Card
-          title="Demo Sample Loader"
-          description="Populate all 4 wizard steps with a fictional applicant matching demo/slips/."
-        >
-          <div className="space-y-3">
-            <Select
-              label="Load a fictional sample"
-              value={selectedSampleId}
-              onChange={(e) => applySample(e.target.value)}
-              options={[
-                { value: "", label: "Select a fictional demo applicant..." },
-                ...visibleSamples.map((s) => ({
-                  value: s.sample_id,
-                  label: `${s.sample_id} — ${s.form.full_name} (${s.slip_filename})`,
-                })),
-              ]}
-            />
+        <div className="rounded-xl border border-border bg-surface px-4 py-3 shadow-[var(--shadow-card)] theme-surface">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div className="min-w-0 flex-1">
+              <Select
+                label="Load a fictional sample"
+                value={selectedSampleId}
+                onChange={(e) => applySample(e.target.value)}
+                options={[
+                  { value: "", label: "Select a fictional demo applicant..." },
+                  ...visibleSamples.map((s) => ({
+                    value: s.sample_id,
+                    label: `${s.sample_id} — ${s.form.full_name} (${s.slip_filename})`,
+                  })),
+                ]}
+              />
+            </div>
             {selectedSample && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--info-border)] bg-[var(--info-bg)] px-3 py-2 text-xs text-[var(--info-fg)]">
-                <span>
-                  Loaded sample <strong>{selectedSample.sample_id}</strong>. Matching salary slip:{" "}
-                  <code>{selectedSample.slip_filename}</code>
-                </span>
-                <a
-                  href={`/demo/slips/${selectedSample.slip_filename}`}
-                  download={selectedSample.slip_filename}
-                  className="inline-flex items-center gap-1 font-medium underline"
-                >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Download {selectedSample.slip_filename}</span>
-                </a>
-              </div>
+              <a
+                href={`/demo/slips/${selectedSample.slip_filename}`}
+                download={selectedSample.slip_filename}
+                className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-md border border-[var(--info-border)] bg-[var(--info-bg)] px-3 py-2 text-xs font-medium text-[var(--info-fg)] hover:opacity-90"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Download {selectedSample.slip_filename}</span>
+              </a>
             )}
           </div>
-        </Card>
+          {selectedSample && (
+            <p className="mt-2 text-xs text-muted">
+              Loaded sample <strong>{selectedSample.sample_id}</strong>. Matching salary slip:{" "}
+              <code>{selectedSample.slip_filename}</code>
+            </p>
+          )}
+        </div>
       )}
 
       <form onSubmit={(e) => void handleSubmit(e)} noValidate>
@@ -477,7 +476,7 @@ export function NewApplicationView({ configOverride }: { configOverride?: Public
             {summaryError && <Alert tone="danger">{summaryError}</Alert>}
 
             {step === 0 && (
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
                 <Input
                   ref={(el) => {
                     fieldRefs.current.full_name = el;
@@ -506,7 +505,7 @@ export function NewApplicationView({ configOverride }: { configOverride?: Public
             )}
 
             {step === 1 && (
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
                 <Input
                   ref={(el) => {
                     fieldRefs.current.requested_loan_amount = el;
@@ -543,7 +542,7 @@ export function NewApplicationView({ configOverride }: { configOverride?: Public
 
             {step === 2 && (
               <div className="space-y-5">
-                <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
                   <Input
                     ref={(el) => {
                       fieldRefs.current.employer_name = el;
@@ -702,7 +701,7 @@ export function NewApplicationView({ configOverride }: { configOverride?: Public
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
               <div className="flex items-center gap-2">
                 {step > 0 ? (
                   <Button type="button" variant="secondary" onClick={handleBack} disabled={submitting}>

@@ -19,7 +19,7 @@ export function Banner({ configOverride }: { configOverride?: PublicConfig } = {
           : "border-b border-[var(--info-border)] bg-[var(--info-bg)] text-[var(--info-fg)] no-print theme-surface"
       }
     >
-      <div className="mx-auto flex max-w-7xl items-center gap-2.5 px-4 py-2 text-xs font-medium sm:px-6 sm:text-sm lg:px-8">
+      <div className="mx-auto flex max-w-7xl items-center gap-2 px-4 py-1.5 text-xs font-medium sm:px-6 lg:px-8">
         <ShieldAlert
           className="h-4 w-4 shrink-0"
           aria-hidden="true"

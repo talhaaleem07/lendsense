@@ -142,12 +142,18 @@ export function AppShell({
   };
 
   const displayName = officer.full_name || officer.email;
+  const initials = displayName
+    .split(/[\s@._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("") || "LS";
   const isProdMode = config.deployment_mode === "production";
 
   return (
     <ServerWakingProvider checkOnMount={false}>
       <div className="flex min-h-screen flex-col overflow-x-hidden bg-canvas text-primary">
-        <header className="sticky top-0 z-40 border-b border-border bg-surface/90 backdrop-blur-md no-print theme-surface">
+        <header className="sticky top-0 z-30 border-b border-border bg-surface/90 backdrop-blur-md no-print theme-surface">
           <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
             <div className="flex min-w-0 items-center gap-3 lg:gap-6">
               <button
@@ -183,7 +189,7 @@ export function AppShell({
                       className={cn(
                         "inline-flex min-h-9 shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition-colors duration-150",
                         active
-                          ? "bg-[var(--info-bg)] text-[var(--info-fg)]"
+                          ? "bg-accent/10 text-accent"
                           : "text-secondary hover:bg-subtle hover:text-primary"
                       )}
                     >
@@ -215,15 +221,18 @@ export function AppShell({
                   <button
                     type="button"
                     aria-label="Account menu"
-                    className="inline-flex min-h-10 items-center gap-2 rounded-md border border-border bg-surface px-2.5 py-1.5 text-sm text-primary hover:bg-subtle cursor-pointer"
+                    className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-surface px-2 py-1 text-sm text-primary hover:bg-subtle transition-colors cursor-pointer"
                   >
-                    <span className="hidden max-w-40 truncate font-medium sm:inline">
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent/15 text-[11px] font-semibold text-accent"
+                    >
+                      {initials}
+                    </span>
+                    <span className="hidden max-w-36 truncate text-xs font-medium sm:inline">
                       {displayName}
                     </span>
-                    <span className="hidden sm:inline">
-                      <RoleBadge role={officer.role} />
-                    </span>
-                    <ChevronDown className="h-4 w-4 text-muted" aria-hidden="true" />
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
                   </button>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Portal>

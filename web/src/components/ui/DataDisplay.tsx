@@ -334,24 +334,48 @@ export function Stepper({
   steps: ReadonlyArray<{ id: string; label: string; status: "done" | "current" | "upcoming" }>;
 }) {
   return (
-    <ol className="flex flex-wrap items-center gap-3 text-xs">
+    <ol className="flex w-full items-center gap-2 overflow-x-auto py-1 text-xs">
       {steps.map((s, idx) => (
-        <li key={s.id} className="inline-flex items-center gap-1.5">
+        <li
+          key={s.id}
+          className={cn(
+            "flex items-center gap-2",
+            idx < steps.length - 1 ? "min-w-0 flex-1" : "shrink-0"
+          )}
+        >
           <span
             className={cn(
-              "inline-flex h-5 w-5 items-center justify-center rounded-full font-semibold",
+              "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold transition-colors",
               s.status === "done"
-                ? "bg-[var(--success-bg)] text-[var(--success-fg)]"
+                ? "border border-[var(--success-border)] bg-[var(--success-bg)] text-[var(--success-fg)]"
                 : s.status === "current"
-                  ? "bg-accent text-accent-fg"
-                  : "bg-subtle text-muted"
+                  ? "bg-accent text-accent-fg ring-4 ring-[var(--info-bg)]"
+                  : "border border-border-strong bg-surface text-muted"
             )}
           >
             {s.status === "done" ? "✓" : idx + 1}
           </span>
-          <span className={s.status === "current" ? "font-semibold text-primary" : "text-muted"}>
+          <span
+            className={cn(
+              "whitespace-nowrap",
+              s.status === "current"
+                ? "font-semibold text-primary"
+                : s.status === "done"
+                  ? "font-medium text-secondary"
+                  : "text-muted"
+            )}
+          >
             {s.label}
           </span>
+          {idx < steps.length - 1 && (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "hidden h-px flex-1 sm:block",
+                s.status === "done" ? "bg-[var(--success-border)]" : "bg-border"
+              )}
+            />
+          )}
         </li>
       ))}
     </ol>
