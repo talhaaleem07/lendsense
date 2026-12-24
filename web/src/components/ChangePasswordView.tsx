@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/Button";
 import { Breadcrumbs, Card, PageHeader } from "@/components/ui/DataDisplay";
 import { PasswordInput } from "@/components/ui/FormControls";
 import { Alert } from "@/components/ui/Interactive";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 
 export function ChangePasswordView() {
   const router = useRouter();
@@ -75,12 +76,15 @@ export function ChangePasswordView() {
 
   return (
     <div className="mx-auto max-w-lg">
-      <Breadcrumbs
-        items={[
-          { label: "Portal", href: "/applications" },
-          { label: "Account & Password" },
-        ]}
-      />
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <Breadcrumbs
+          items={[
+            { label: "Portal", href: "/applications" },
+            { label: "Account & Password" },
+          ]}
+        />
+        <ThemeToggle />
+      </div>
       <PageHeader
         title="Change password"
         subtitle="Update your password. After changing it, you will be signed out to log in again."

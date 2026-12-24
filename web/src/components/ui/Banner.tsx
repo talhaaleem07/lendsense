@@ -15,13 +15,13 @@ export function Banner({ configOverride }: { configOverride?: PublicConfig } = {
       aria-label={isDemo ? "Demonstration disclaimer" : "Advisory disclaimer"}
       className={
         isDemo
-          ? "border-b border-amber-300 bg-amber-50 text-amber-950 no-print"
-          : "border-b border-blue-200 bg-blue-50 text-blue-950 no-print"
+          ? "border-b border-[var(--warning-border)] bg-[var(--warning-bg)] text-[var(--warning-fg)] no-print theme-surface"
+          : "border-b border-[var(--info-border)] bg-[var(--info-bg)] text-[var(--info-fg)] no-print theme-surface"
       }
     >
-      <div className="mx-auto flex max-w-7xl items-center gap-2.5 px-4 py-2 text-xs font-medium sm:px-6 sm:text-sm">
+      <div className="mx-auto flex max-w-7xl items-center gap-2.5 px-4 py-2 text-xs font-medium sm:px-6 sm:text-sm lg:px-8">
         <ShieldAlert
-          className={isDemo ? "h-4 w-4 shrink-0 text-amber-800" : "h-4 w-4 shrink-0 text-blue-800"}
+          className="h-4 w-4 shrink-0"
           aria-hidden="true"
         />
         <p>{isDemo ? DEMO_BANNER_TEXT : PRODUCTION_BANNER_TEXT}</p>

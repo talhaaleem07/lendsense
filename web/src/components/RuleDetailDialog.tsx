@@ -109,8 +109,8 @@ export function RuleDetailDialog({
 
       {!loading && errorMsg && (
         <div role="alert" className="space-y-3">
-          <div className="flex items-start gap-2 rounded-md border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-900">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+          <div className="flex items-start gap-2 rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3.5 py-2.5 text-sm text-[var(--danger-fg)]">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{errorMsg}</span>
           </div>
           {ruleId && (
@@ -123,19 +123,19 @@ export function RuleDetailDialog({
 
       {!loading && !errorMsg && rule && (
         <div className="space-y-4">
-          <div className="flex items-start gap-2 text-xs text-slate-600">
-            <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" aria-hidden="true" />
+          <div className="flex items-start gap-2 text-xs text-muted">
+            <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
             <span>
               Section {rule.section_number}: {rule.section_title}
             </span>
           </div>
-          <h3 className="text-base font-semibold text-slate-900">{rule.title}</h3>
-          <p className="rounded-md border border-slate-200 bg-slate-50 p-3.5 text-sm leading-relaxed whitespace-pre-wrap text-slate-800">
+          <h3 className="text-base font-semibold text-primary">{rule.title}</h3>
+          <p className="rounded-md border border-border bg-subtle p-3.5 text-sm leading-relaxed whitespace-pre-wrap text-secondary">
             {rule.body}
           </p>
           {rule.tags.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-medium text-slate-500">Tags:</span>
+              <span className="text-xs font-medium text-muted">Tags:</span>
               {rule.tags.map((tag) => (
                 <Badge key={tag} tone="neutral">
                   {tag}

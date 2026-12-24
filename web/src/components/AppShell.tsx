@@ -28,6 +28,7 @@ import { BrandWordmark } from "@/components/ui/BrandMark";
 import { Badge, RoleBadge } from "@/components/ui/DataDisplay";
 import { Button } from "@/components/ui/Button";
 import { DropdownMenu } from "@/components/ui/Interactive";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 
 const LogoutAckSchema = z.object({ loggedOut: z.boolean() });
 
@@ -43,7 +44,7 @@ function AppFooter({
 
   return (
     <footer className="border-t border-border bg-surface py-4 text-xs text-muted no-print">
-      <div className="mx-auto flex max-w-7xl flex-col gap-1.5 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <div className="mx-auto flex max-w-7xl flex-col gap-1.5 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
         <p>
           LendSense v{productVersion} — Advisory underwriting support only; human officers hold final
           lending decision authority.
@@ -145,24 +146,24 @@ export function AppShell({
 
   return (
     <ServerWakingProvider checkOnMount={false}>
-      <div className="flex min-h-screen flex-col bg-canvas text-primary">
-        <header className="sticky top-0 z-40 border-b border-border bg-surface/95 backdrop-blur-xs no-print">
-          <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
-            <div className="flex items-center gap-4 sm:gap-6">
+      <div className="flex min-h-screen flex-col overflow-x-hidden bg-canvas text-primary">
+        <header className="sticky top-0 z-40 border-b border-border bg-surface/90 backdrop-blur-md no-print theme-surface">
+          <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+            <div className="flex min-w-0 items-center gap-3 lg:gap-6">
               <button
                 type="button"
                 aria-label="Open navigation menu"
                 aria-expanded={drawerOpen}
                 aria-controls={drawerId}
                 onClick={() => setDrawerOpen(true)}
-                className="inline-flex h-11 w-11 items-center justify-center rounded-md border border-border text-secondary hover:bg-subtle hover:text-primary md:hidden cursor-pointer"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border text-secondary hover:bg-subtle hover:text-primary md:hidden cursor-pointer"
               >
                 <Menu className="h-5 w-5" aria-hidden="true" />
               </button>
 
               <Link
                 href={isAdminRole(officer.role) ? "/admin" : "/applications"}
-                className="rounded-md focus-visible:outline-2 focus-visible:outline-offset-2"
+                className="shrink-0 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2"
               >
                 <BrandWordmark subtitle="Officer Portal" />
               </Link>
@@ -180,7 +181,7 @@ export function AppShell({
                       href={item.href}
                       aria-current={active ? "page" : undefined}
                       className={cn(
-                        "inline-flex min-h-9 items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors duration-150",
+                        "inline-flex min-h-9 shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition-colors duration-150",
                         active
                           ? "bg-[var(--info-bg)] text-[var(--info-fg)]"
                           : "text-secondary hover:bg-subtle hover:text-primary"
@@ -194,7 +195,8 @@ export function AppShell({
               </nav>
             </div>
 
-            <div className="flex items-center gap-2 sm:gap-3">
+            <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+              <ThemeToggle className="hidden sm:inline-flex" />
               <Badge
                 tone={isProdMode ? "info" : "warning"}
                 icon={
@@ -265,7 +267,7 @@ export function AppShell({
         {/* Mobile slide-in navigation drawer (<768px) */}
         <RadixDialog.Root open={drawerOpen} onOpenChange={setDrawerOpen}>
           <RadixDialog.Portal>
-            <RadixDialog.Overlay className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] transition-opacity duration-200 md:hidden no-print" />
+            <RadixDialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] transition-opacity duration-200 md:hidden no-print" />
             <RadixDialog.Content
               id={drawerId}
               className="fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col border-r border-border bg-surface shadow-xl transition-transform duration-200 pb-[env(safe-area-inset-bottom)] md:hidden no-print focus:outline-none"
@@ -328,7 +330,11 @@ export function AppShell({
                 </Link>
               </nav>
 
-              <div className="border-t border-border p-3">
+              <div className="space-y-3 border-t border-border p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-muted">Theme</span>
+                  <ThemeToggle showLabels />
+                </div>
                 <Button
                   variant="secondary"
                   size="lg"
@@ -345,7 +351,7 @@ export function AppShell({
           </RadixDialog.Portal>
         </RadixDialog.Root>
 
-        <main id="main-content" className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
+        <main id="main-content" className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           {children}
         </main>
 

@@ -55,7 +55,7 @@ export function FormField({
       <label htmlFor={fieldId} className="block text-sm font-medium text-primary">
         {label}
         {required && (
-          <span className="ml-1 text-rose-700 dark:text-rose-400" aria-hidden="true">
+          <span className="ml-1 text-[var(--danger-fg)]" aria-hidden="true">
             *
           </span>
         )}
@@ -67,7 +67,7 @@ export function FormField({
       )}
       {children}
       {error && (
-        <p id={errorId} role="alert" className="text-xs font-medium text-rose-700 dark:text-rose-400">
+        <p id={errorId} role="alert" className="text-xs font-medium text-[var(--danger-fg)]">
           {error}
         </p>
       )}
@@ -210,7 +210,7 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
           </button>
         </div>
         {capsOn && (
-          <p id={capsId} className="text-xs font-medium text-amber-800 dark:text-amber-300">
+          <p id={capsId} className="text-xs font-medium text-[var(--warning-fg)]">
             Caps Lock is on
           </p>
         )}

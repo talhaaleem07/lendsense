@@ -62,7 +62,7 @@ export function Tabs({
       <div
         role="tablist"
         aria-label={ariaLabel}
-        className="flex flex-wrap gap-1 border-b border-border no-print"
+        className="flex items-center gap-1 overflow-x-auto border-b border-border no-print"
       >
         {tabs.map((tab, idx) => {
           const selected = tab.id === activeId;
@@ -81,7 +81,7 @@ export function Tabs({
               onClick={() => onChange(tab.id)}
               onKeyDown={(e) => handleKeyDown(idx, e)}
               className={cn(
-                "inline-flex min-h-10 items-center gap-2 border-b-2 px-4 py-2 text-sm font-medium transition-colors duration-150 cursor-pointer",
+                "inline-flex min-h-10 shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium transition-colors duration-150 cursor-pointer",
                 selected
                   ? "border-accent text-accent"
                   : "border-transparent text-muted hover:border-border-strong hover:text-primary"
@@ -184,7 +184,7 @@ export function ModalDialog({
       }}
     >
       <RadixDialog.Portal>
-        <RadixDialog.Overlay className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] no-print" />
+        <RadixDialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[1px] no-print" />
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 no-print">
           <RadixDialog.Content
             onOpenAutoFocus={() => {

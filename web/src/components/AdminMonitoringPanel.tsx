@@ -198,7 +198,7 @@ export function AdminMonitoringPanel({
                   Last updated: {formatKarachiDateTime(metricsUpdatedAt)}
                 </p>
               )}
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <Stat label="Uptime" value={`${metrics.uptime_seconds.toFixed(1)} s`} />
                 <Stat label="Buffered Requests" value={metrics.buffer_size} />
                 <Stat label="HTTP 429 Count" value={metrics.rate_limited_429_count} />

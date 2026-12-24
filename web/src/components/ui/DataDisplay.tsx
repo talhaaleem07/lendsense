@@ -139,7 +139,7 @@ export function Card({
   className?: string;
 }) {
   return (
-    <section className={cn("rounded-xl border border-border bg-surface shadow-xs", className)}>
+    <section className={cn("rounded-xl border border-border bg-surface shadow-[var(--shadow-card)] theme-surface", className)}>
       {(title || description || actions) && (
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5">
           <div>
@@ -200,7 +200,7 @@ export function ResponsiveTable<T>({
       </div>
       <div className="space-y-3 md:hidden">
         {rows.map((r) => (
-          <div key={getKey(r)} className="rounded-xl border border-border bg-surface p-4 shadow-xs">
+          <div key={getKey(r)} className="rounded-xl border border-border bg-surface p-4 shadow-[var(--shadow-card)] theme-surface">
             {renderMobileCard(r)}
           </div>
         ))}

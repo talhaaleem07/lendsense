@@ -33,7 +33,7 @@ function SsrRecoveryProbe({ onReady }: { onReady: () => void }) {
 export function SsrWakingRecovery() {
   const router = useRouter();
   return (
-    <div className="min-h-screen bg-slate-50 py-10">
+    <div className="min-h-screen bg-canvas py-10">
       <ServerWakingProvider checkOnMount={false} onRecovered={() => router.refresh()}>
         <SsrRecoveryProbe onReady={() => router.refresh()} />
         <main id="main-content" className="mx-auto max-w-xl px-4 py-6 text-center">

@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/DataDisplay";
 import { PasswordInput } from "@/components/ui/FormControls";
 import { Alert } from "@/components/ui/Interactive";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 
 export function TokenPasswordView({
   mode,
@@ -93,8 +94,11 @@ export function TokenPasswordView({
   return (
     <main
       id="main-content"
-      className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-4 py-8"
+      className="mx-auto flex min-h-[100dvh] w-full max-w-md flex-col justify-center p-4 sm:p-6"
     >
+      <div className="mb-4 flex justify-end">
+        <ThemeToggle />
+      </div>
       <div className="mb-6 flex flex-col items-center text-center">
         <BrandWordmark subtitle="Officer Portal" />
         <h1 className="mt-4 text-2xl font-semibold tracking-tight text-primary">{title}</h1>

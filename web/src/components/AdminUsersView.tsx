@@ -165,8 +165,8 @@ export function AdminUsersView() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Staff Users</h1>
-          <p className="text-sm text-slate-600">
+          <h1 className="text-xl font-bold text-primary">Staff Users</h1>
+          <p className="text-sm text-muted">
             Invite staff accounts, manage roles, and deactivate or reactivate access.
           </p>
         </div>
@@ -185,9 +185,9 @@ export function AdminUsersView() {
       {error && (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-sm text-rose-900"
+          className="flex items-start gap-2 rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 py-2 text-sm text-[var(--danger-fg)]"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{error}</span>
         </div>
       )}
@@ -195,9 +195,9 @@ export function AdminUsersView() {
       {notice && (
         <div
           role="status"
-          className="flex items-start gap-2 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-950"
+          className="flex items-start gap-2 rounded-md border border-[var(--success-border)] bg-[var(--success-bg)] px-3 py-2 text-sm text-[var(--success-fg)]"
         >
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{notice}</span>
         </div>
       )}
@@ -224,7 +224,7 @@ export function AdminUsersView() {
               disabled={inviting}
             />
             <div className="space-y-1">
-              <label htmlFor="invite-role" className="block text-sm font-medium text-slate-900">
+              <label htmlFor="invite-role" className="block text-sm font-medium text-primary">
                 Role
               </label>
               <select
@@ -235,7 +235,7 @@ export function AdminUsersView() {
                   setInviteRole(e.target.value as "officer" | "senior_officer" | "admin")
                 }
                 disabled={inviting}
-                className="block w-full min-h-10 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                className="block w-full min-h-10 rounded-md border border-border-strong bg-surface px-3 py-2 text-sm text-primary"
               >
                 <option value="officer">officer</option>
                 <option value="senior_officer">senior_officer</option>
@@ -261,13 +261,13 @@ export function AdminUsersView() {
 
       <Card title={`Directory (${users.length})`}>
         {loading ? (
-          <p className="text-sm text-slate-600">Loading staff directory...</p>
+          <p className="text-sm text-muted">Loading staff directory...</p>
         ) : users.length === 0 ? (
-          <p className="text-sm text-slate-600">No staff users found.</p>
+          <p className="text-sm text-muted">No staff users found.</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-              <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
+            <table className="min-w-full divide-y divide-border text-left text-sm">
+              <thead className="bg-subtle text-xs font-semibold uppercase text-muted">
                 <tr>
                   <th className="px-3 py-2">Email</th>
                   <th className="px-3 py-2">Name</th>
@@ -277,13 +277,13 @@ export function AdminUsersView() {
                   <th className="px-3 py-2 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200">
+              <tbody className="divide-y divide-border">
                 {users.map((u) => {
                   const isBusy = busyId === u.officer_id;
                   return (
-                    <tr key={u.officer_id}>
-                      <td className="px-3 py-2.5 font-medium text-slate-900">{u.email}</td>
-                      <td className="px-3 py-2.5 text-slate-700">{u.full_name || "—"}</td>
+                    <tr key={u.officer_id} className="transition-colors hover:bg-subtle/50">
+                      <td className="px-3 py-2.5 font-medium text-primary">{u.email}</td>
+                      <td className="px-3 py-2.5 text-secondary">{u.full_name || "—"}</td>
                       <td className="px-3 py-2.5">
                         <select
                           aria-label={`Role for ${u.email}`}
@@ -295,7 +295,7 @@ export function AdminUsersView() {
                               e.target.value as "officer" | "senior_officer" | "admin",
                             )
                           }
-                          className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900"
+                          className="rounded border border-border-strong bg-surface px-2 py-1 text-xs text-primary"
                         >
                           <option value="officer">officer</option>
                           <option value="senior_officer">senior_officer</option>
@@ -304,18 +304,18 @@ export function AdminUsersView() {
                       </td>
                       <td className="px-3 py-2.5">
                         <span
-                          className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${
+                          className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-medium ${
                             u.status === "active"
-                              ? "bg-emerald-100 text-emerald-900"
+                              ? "border-[var(--success-border)] bg-[var(--success-bg)] text-[var(--success-fg)]"
                               : u.status === "invited"
-                                ? "bg-amber-100 text-amber-900"
-                                : "bg-slate-200 text-slate-800"
+                                ? "border-[var(--warning-border)] bg-[var(--warning-bg)] text-[var(--warning-fg)]"
+                                : "border-border-strong bg-subtle text-secondary"
                           }`}
                         >
                           {u.status}
                         </span>
                       </td>
-                      <td className="px-3 py-2.5 text-xs text-slate-600 tabular-nums">
+                      <td className="px-3 py-2.5 text-xs text-muted tabular-nums">
                         {u.last_login_at ? u.last_login_at.slice(0, 19).replace("T", " ") : "Never"}
                       </td>
                       <td className="px-3 py-2.5 text-right space-x-2">

@@ -376,7 +376,13 @@ describe("NewApplicationView validation, OpenAPI sync, Upload & Async Scoring Po
     for (const filePath of walkFiles(join(WEB_ROOT, "src"))) {
       if (filePath.includes(`${join("src", "test")}`)) continue;
       const content = readFileSync(filePath, "utf8");
-      expect(content).not.toContain("dangerouslySetInnerHTML");
+      if (filePath.endsWith(join("src", "app", "layout.tsx"))) {
+        const matches = content.match(/dangerouslySetInnerHTML/g) ?? [];
+        expect(matches).toHaveLength(1);
+        expect(content).toContain("dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }}");
+      } else {
+        expect(content).not.toContain("dangerouslySetInnerHTML");
+      }
       expect(content).not.toContain("NEXT_PUBLIC_");
     }
 

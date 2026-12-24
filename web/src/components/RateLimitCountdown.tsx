@@ -29,9 +29,9 @@ export function RateLimitCountdown({
     <div
       role="status"
       aria-live="polite"
-      className="flex items-start gap-2.5 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-950"
+      className="flex items-start gap-2.5 rounded-md border border-[var(--warning-border)] bg-[var(--warning-bg)] px-3.5 py-2.5 text-sm text-[var(--warning-fg)]"
     >
-      <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-800" aria-hidden="true" />
+      <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
       <div>
         <p className="font-medium">{message}</p>
         <p className="mt-0.5 text-xs tabular-nums">

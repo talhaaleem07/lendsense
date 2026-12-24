@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/DataDisplay";
 import { Input, PasswordInput } from "@/components/ui/FormControls";
 import { Alert } from "@/components/ui/Interactive";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 
 function LoginFooter() {
   const { health } = useServerStatus();
@@ -140,13 +141,16 @@ function LoginFormInner() {
   return (
     <main
       id="main-content"
-      className="mx-auto flex min-h-[calc(100vh-3rem)] w-full max-w-6xl items-center px-4 py-10 sm:px-6"
+      className="relative mx-auto flex min-h-[100dvh] w-full max-w-6xl flex-col justify-center p-4 sm:p-6"
     >
-      <div className="grid w-full items-center gap-8 lg:grid-cols-12">
+      <div className="mb-4 flex w-full justify-end">
+        <ThemeToggle />
+      </div>
+      <div className="grid w-full items-stretch gap-6 lg:grid-cols-12 lg:gap-8">
         {/* Brand & Value Panel (desktop left; stacked cleanly above/compact on mobile) */}
         <section
           aria-label="About LendSense"
-          className="space-y-6 lg:col-span-6 lg:pr-8"
+          className="flex flex-col justify-between space-y-6 rounded-2xl border border-border bg-surface/75 p-6 shadow-[var(--shadow-card)] sm:p-8 lg:col-span-6 lg:p-10"
         >
           <BrandWordmark subtitle="Underwriting Governance Portal" />
           <div className="space-y-2">

@@ -59,17 +59,17 @@ export function ServerWakingPanel({
       className="mx-auto mt-4 mb-2 w-full max-w-7xl px-4 sm:px-6"
     >
       {phase === "waking" ? (
-        <div className="flex flex-col gap-3 rounded-lg border border-blue-200 bg-blue-50 p-4 text-blue-950 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 rounded-lg border border-[var(--info-border)] bg-[var(--info-bg)] p-4 text-[var(--info-fg)] sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
             <Server
-              className="mt-0.5 h-5 w-5 shrink-0 animate-pulse text-blue-700"
+              className="mt-0.5 h-5 w-5 shrink-0 animate-pulse"
               aria-hidden="true"
             />
             <div>
               <p className="text-sm font-semibold">
                 The demo server is waking up and may take up to two minutes on the free tier
               </p>
-              <p className="mt-0.5 text-xs text-blue-900">
+              <p className="mt-0.5 text-xs opacity-90">
                 Free-tier API hosts sleep after idle periods. Retrying automatically (attempt{" "}
                 {Math.max(1, attempt)})...
               </p>
@@ -81,17 +81,17 @@ export function ServerWakingPanel({
           </Button>
         </div>
       ) : (
-        <div className="flex flex-col gap-3 rounded-lg border border-rose-300 bg-rose-50 p-4 text-rose-950 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] p-4 text-[var(--danger-fg)] sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
             <AlertCircle
-              className="mt-0.5 h-5 w-5 shrink-0 text-rose-700"
+              className="mt-0.5 h-5 w-5 shrink-0"
               aria-hidden="true"
             />
             <div>
               <p className="text-sm font-semibold">
                 The underwriting API could not be reached
               </p>
-              <p className="mt-0.5 text-xs text-rose-900">
+              <p className="mt-0.5 text-xs opacity-90">
                 Automatic warm-up timed out after waiting for the server to start. Verify the API
                 service is running and try again.
               </p>

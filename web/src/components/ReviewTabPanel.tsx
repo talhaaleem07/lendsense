@@ -538,8 +538,8 @@ export function ReviewTabPanel({
       </div>
 
       {/* Two-Column Desktop Layout (Findings Left / Sticky Decision Right) */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="space-y-5 lg:col-span-7 xl:col-span-8">
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        <div className="space-y-6 lg:col-span-8">
           {/* 1. Advisory Banner */}
           <section aria-labelledby="review-advisory-heading">
             <Alert tone="info" title="Advisory only. A human officer decides.">
@@ -982,7 +982,7 @@ export function ReviewTabPanel({
         {/* Desktop Sticky Decision Column */}
         <aside
           aria-labelledby="review-decision-heading"
-          className="hidden lg:col-span-5 lg:block xl:col-span-4"
+          className="hidden lg:col-span-4 lg:block"
         >
           <h2 id="review-decision-heading" className="sr-only">
             Human Underwriting Decision

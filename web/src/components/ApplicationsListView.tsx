@@ -199,7 +199,7 @@ export function ApplicationsListView({
   const toIdx = Math.min(total, offset + items.length);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <PageHeader
         title={`Loan Applications (${total})`}
         subtitle="Track applicant intake, salary-slip verification, calibrated risk, and officer decisions."
@@ -281,9 +281,9 @@ export function ApplicationsListView({
               setAppliedQuery(searchInput.trim());
               setOffset(0);
             }}
-            className="grid gap-3 md:grid-cols-12"
+            className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-12"
           >
-            <div className="md:col-span-5">
+            <div className="sm:col-span-2 lg:col-span-5">
               <Input
                 label="Search applicant or reference"
                 name="q"
@@ -293,7 +293,7 @@ export function ApplicationsListView({
                 onChange={(e) => setSearchInput(e.target.value)}
               />
             </div>
-            <div className="md:col-span-2">
+            <div className="lg:col-span-2">
               <Select
                 label="Filter by status"
                 options={STATUS_OPTIONS}
@@ -305,7 +305,7 @@ export function ApplicationsListView({
                 }}
               />
             </div>
-            <div className="md:col-span-2">
+            <div className="lg:col-span-2">
               <Select
                 label="Risk zone"
                 options={ZONE_OPTIONS}
@@ -316,7 +316,7 @@ export function ApplicationsListView({
                 }}
               />
             </div>
-            <div className="md:col-span-2">
+            <div className="lg:col-span-2">
               <Select
                 label="Sort by"
                 options={SORT_OPTIONS}
@@ -327,8 +327,8 @@ export function ApplicationsListView({
                 }}
               />
             </div>
-            <div className="flex items-end md:col-span-1">
-              <Button type="submit" variant="secondary" className="w-full" aria-label="Apply search">
+            <div className="flex items-end sm:col-span-2 lg:col-span-1">
+              <Button type="submit" variant="secondary" className="min-h-10 w-full" aria-label="Apply search">
                 <Search className="h-4 w-4" aria-hidden="true" />
               </Button>
             </div>
@@ -396,7 +396,7 @@ export function ApplicationsListView({
               <th scope="col" className="sticky top-0 bg-subtle px-4 py-3">
                 Status
               </th>
-              <th scope="col" className="sticky top-0 bg-subtle px-4 py-3">
+              <th scope="col" className="sticky top-0 bg-subtle px-4 py-3 text-right">
                 Loan Amount
               </th>
               <th scope="col" className="sticky top-0 bg-subtle px-4 py-3">
@@ -427,7 +427,7 @@ export function ApplicationsListView({
               <td className="px-4 py-3">
                 <StatusBadge status={item.status} />
               </td>
-              <td className="px-4 py-3 tabular-nums">
+              <td className="px-4 py-3 text-right tabular-nums">
                 <p className="font-medium text-primary">{formatPkr(item.requested_loan_amount)}</p>
                 <p className="text-xs text-muted">{item.loan_term_months} months</p>
               </td>
