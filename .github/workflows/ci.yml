@@ -44,8 +44,10 @@ jobs:
       - name: Run offline API & agent tests with coverage
         run: |
           python -m pytest tests/test_api.py tests/test_security_day20.py tests/test_day23_packaging_and_guards.py \
-            tests/test_agent.py tests/test_adversarial.py tests/test_extract.py tests/test_make_slips.py \
-            tests/test_policy_docs.py tests/test_rag.py -q \
+            tests/test_p1_email_auth.py tests/test_p2a_modes_and_uploads.py tests/test_p2b_privacy_controls.py \
+            tests/test_p3_onboarding_recovery.py tests/test_p5_list_and_file.py tests/test_p7_mode_integration.py \
+            tests/test_readme_claims.py tests/test_agent.py tests/test_adversarial.py tests/test_extract.py \
+            tests/test_make_slips.py tests/test_policy_docs.py tests/test_rag.py -q \
             --cov=api --cov=agent --cov-report=term-missing --cov-report=html
       - name: Upload coverage HTML artifact
         uses: actions/upload-artifact@v4
@@ -98,6 +100,7 @@ jobs:
       RUN_DB_TESTS: "1"
       DATABASE_URL: postgresql://postgres:ci_only_postgres@127.0.0.1:5432/lendsense
       JWT_SECRET: ci-only-test-jwt-secret-at-least-32-chars
+      API_GATEWAY_KEY: ci-only-test-gateway-key-at-least-32-chars
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -111,9 +114,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-api.txt -r requirements-dev.txt
-      - name: Run Postgres repository & policy_docs DB tests
+      - name: Run Postgres repository, migration & policy_docs DB tests
         run: |
-          python -m pytest tests/test_repository_contract.py tests/test_policy_docs.py -v
+          python -m pytest tests/test_repository_contract.py tests/test_policy_docs.py \
+            tests/test_p1_email_auth.py tests/test_p2a_modes_and_uploads.py \
+            tests/test_p2b_privacy_controls.py tests/test_p3_onboarding_recovery.py -v
 
   web:
     name: Web Lint, Typecheck, Vitest & Build
@@ -155,7 +160,7 @@ jobs:
       - name: Smoke-test API container /health (degraded without weights)
         run: |
           docker run -d --name lendsense-api-smoke -p 127.0.0.1:8000:8000 \
-            -e DEMO_MODE=true \
+            -e DEPLOYMENT_MODE=demo \
             -e ALLOW_DEGRADED=1 \
             -e REPOSITORY_BACKEND=memory \
             -e CHECKPOINT_BACKEND=memory \

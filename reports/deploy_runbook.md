@@ -206,3 +206,64 @@ $env:CHECK_PASSWORD="<test-officer-password>"
    - For development/testing, keep `EMAIL_SENDER=console`. For production email delivery via a free SMTP relay (e.g., Brevo / Resend / Mailgun / Postmark SMTP):
      - Set `EMAIL_SENDER=smtp`, `SMTP_HOST`, `SMTP_PORT=587`, `SMTP_USERNAME`, `SMTP_PASSWORD` (secret, never logged/committed), `SMTP_FROM`.
      - **Recommended DNS records** on your sending domain: publish an **SPF** `TXT` record authorizing the relay and enable **DKIM** signing + **DMARC** (`p=quarantine` or `p=reject`) in your relay dashboard to prevent invite/reset emails from landing in spam.
+
+
+---
+
+## P7 Ordered Stepwise Live Rollout (Demo -> Production-Upgrade)
+
+Execute these steps **in order** against the live deployment (never commit secrets or run migrations against `app` from untrusted shells):
+
+1. **Neon Backup / Branch:**
+   - In the Neon Console, create a pre-upgrade **Branch** (or snapshot) of the `main` database before applying migrations.
+2. **Apply Additive Migrations (`003`–`006`) to the `app` Schema:**
+   ```powershell
+   # Ensure DATABASE_URL points to the live Neon Postgres instance
+   python -m api.manage migrate
+   ```
+   This applies `003_email_auth.sql`, `004_document_limits.sql`, `005_privacy_controls.sql`, and `006_staff_onboarding.sql` idempotently.
+3. **Assign Emails to Existing Officers (before deploying new API/Web):**
+   ```powershell
+   python -m api.manage set-officer-email --officer-id OFF-01 --email officer1@example.test
+   python -m api.manage set-officer-email --officer-id OFF-02 --email officer2@example.test
+   python -m api.manage set-officer-email --officer-id SEN-01 --email senior1@example.test
+   python -m api.manage set-officer-email --officer-id SEN-02 --email senior2@example.test
+   python -m api.manage set-officer-email --officer-id ADM-01 --email admin1@example.test
+   ```
+   *(Verify exact IDs first with `python -m api.manage list-officers`.)*
+4. **Configure Render & Vercel Environment Variables (names only; mark secrets as Secret):**
+   - **API (Render):** `DEPLOYMENT_MODE=demo` (or `production` only with checklist below), `WEB_BASE_URL=https://<vercel-domain>`, `EMAIL_SENDER=console|smtp`, `SMTP_HOST`, `SMTP_PORT=587`, `SMTP_USERNAME`, `SMTP_PASSWORD` (**secret**), `SMTP_FROM`, `AUDIT_PII_KEY` (**secret**, optional; defaults to HMAC derived from `JWT_SECRET`), `DOCUMENT_ENCRYPTION_KEY` (**secret**, required in `production`), `DOCUMENT_ENCRYPTION_KEY_ID`, `DOCUMENT_ENCRYPTION_KEYRING` (**secret**, on rotation), `VISIBILITY_SCOPE`, `DOCUMENT_RETENTION_DAYS`, `MIN_INPUT_COVERAGE`, `REDACT_PII_BEFORE_LLM`.
+   - **Web (Vercel):** `API_BASE_URL`, `API_GATEWAY_KEY` (**secret**), `APP_ORIGIN` / `NEXT_PUBLIC` avoided (server-only env vars).
+5. **Deploy Order:**
+   - Deploy **Render API** first and wait for `GET /health` -> `200 OK`.
+   - Deploy **Vercel Web** second so BFF routes and `/login` (email) match the upgraded API.
+6. **Post-Deploy Verification (`scripts/post_deploy_check.py`):**
+   ```powershell
+   $env:WEB_URL = "https://<vercel-domain>"
+   $env:API_URL = "https://<render-api-domain>"
+   $env:CHECK_EMAIL = "officer1@example.test"
+   $env:CHECK_PASSWORD = "<prompted-password>"
+   $env:CHECK_MODE = "demo" # or "production"
+   python scripts/post_deploy_check.py
+   ```
+   Confirm `API direct /applications (no gateway key)` returns **strict `403`** with code `gateway_required`, `GET /api/bff/config` returns `200`, and `/api/auth/login` + logout replay pass.
+7. **Rollback Plan:**
+   - Migrations `003`–`006` are additive (`username` remains nullable; legacy rows without encryption key stay readable).
+   - If an issue occurs after deploy: roll back Vercel Web and Render API to the previous release image/commit. If rolling back before `003` email-only login, restore from the Step 1 Neon snapshot/branch only if schema rollback is strictly required.
+
+---
+
+## Production Environment Checklist
+
+- [ ] **Paid LLM Configuration:** `GEMINI_API_KEY` belongs to a paid billing-enabled tier whose terms do not use prompts/responses for model training; `PRODUCTION_ACK_LLM_DATA=I_CONFIRM_PAID_NO_TRAINING_LLM`.
+- [ ] **PII Controls Acknowledgement:** `PRODUCTION_ACK_PII=I_CONFIRM_PII_CONTROLS` and `REDACT_PII_BEFORE_LLM=true`.
+- [ ] **Encryption at Rest:** `DOCUMENT_ENCRYPTION_KEY` (32-byte base64, **secret**) and `DOCUMENT_ENCRYPTION_KEY_ID` set; rotation keyring procedure tested.
+- [ ] **Retention & Purge:** `DOCUMENT_RETENTION_DAYS=90` (explicitly set; sweeper + `purge-expired` CLI verified).
+- [ ] **SMTP & `WEB_BASE_URL`:** `EMAIL_SENDER=smtp`, `SMTP_*` credentials set, SPF/DKIM/DMARC configured, and `WEB_BASE_URL` pinned to the canonical HTTPS origin.
+- [ ] **Visibility Scope:** `VISIBILITY_SCOPE=own_and_assigned`; `SAMPLES_ENABLED=false`; `DEMO_LOGIN_HINT=false`.
+- [ ] **Backups & Monitoring:** Neon automated backups/PITR enabled, `/admin` `Monitoring` + `Audit` chain verification checked, and an internal incident response contact documented.
+
+### Required Before Any Real Customer Data Is Used
+1. **Legal & Compliance Review:** Privacy notice, borrower consent, data residency (Neon/Render Singapore, Vercel), and SBP/regulatory underwriting governance sign-off.
+2. **Model Validation on Local Data:** Re-validate and recalibrate the credit model on real Pakistani borrower outcomes (current frozen model was trained on Home Credit proxy features, ~13/205 inputs supplied in demo).
+3. **OCR Strategy:** Add an explicit OCR/review pipeline if scanned/image-only salary slips must be supported (`document_no_text` currently rejects scans).

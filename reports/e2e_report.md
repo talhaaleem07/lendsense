@@ -55,3 +55,16 @@ All 15 screenshots (re-taken as cropped element/viewport shots on Day 25 via `np
 ## Complementary Day 22 HTTP-Level BFF Verification (`smoke_b6324be55de0`)
 
 Prior to Day 22b's browser run (while Chromium CDN was unreachable), all 4 scenarios (`E1–E4`) were also verified directly at the HTTP/cookie-jar layer against `next start` -> FastAPI -> Neon temporary schema `smoke_b6324be55de0` (`146.11 s`, `176.05 s`, `111.20 s`, `53.17 s`; `35` audit entries verified; `0` leftover PDFs/schemas). That HTTP check is complementary to the full Microsoft Edge DOM/visual run above.
+
+
+---
+
+## P4–P7 Upgrade E2E Verification (`npm --prefix web run e2e`)
+
+| Spec / Scenario | Coverage | Status | Notes |
+|---|---|---|---|
+| `e2e/p4-redesign-shots.spec.ts` | `/login` split layout, `AppShell` desktop + `390x844` mobile drawer | **PASS** (P4) | Captured `login-desktop.png`, `shell-desktop.png`, `shell-mobile-drawer.png` on temp schema |
+| `e2e/p5-redesign-shots.spec.ts` | Wizard -> upload -> assistant -> list (desktop + `390x844`) | **PASS** (P5) | `49.4s` Playwright (`161.5s` total) on `smoke_247b68d31e87`; captured 8 `p5-*.png` shots |
+| `e2e/p6-redesign-shots.spec.ts` (`part 1`) | Review desktop/mobile, Decision card, Audit timeline | **PASS** (P6) | Captured `p6-review-desktop.png`, `p6-decision-card.png`, `p6-review-mobile.png`, `p6-audit-timeline.png` |
+| `e2e/p6-redesign-shots.spec.ts` (`part 2`, `part 3`) | Refusal, 2nd-review stepper, Admin Overview/Monitoring/Users | **Blocked by Neon DNS** | `psycopg.OperationalError` (`ep-falling-star-bi01x0g6-pooler.c-5.ap-southeast-1.aws.neon.tech` unreachable offline); covered by Vitest `p6-views.test.tsx` |
+| `e2e/e1..e4` + `e2e/p7-upgrade-flows.spec.ts` | Day 22 E1–E4 + mobile drawer, change-password, forgot-password, `/admin/users`, 4-eyes | **Adapted / Pending Neon** | Updated selectors for P1 email login, P4 `Account menu`, P5 4-step wizard, P6 Admin tabs; re-run against Neon once online |

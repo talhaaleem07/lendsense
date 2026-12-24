@@ -41,5 +41,12 @@ Last updated: 2026-12-23
   - `AdminAuditView.tsx` & `AdminMonitoringPanel.tsx`: Tabbed `/admin` (`Overview`, lazy `Monitoring` with inline SVG latency/PSI bars, `Users`, read-only `Settings` from `/config`)
   - Tests: `web/src/test/p6-views.test.tsx` + all 15 Vitest files passing; `web/e2e/p6-redesign-shots.spec.ts` & `e1..e4` updated; 4/9 P6 screenshots captured (`p6-review-desktop.png`, `p6-decision-card.png`, `p6-review-mobile.png`, `p6-audit-timeline.png`); remaining 5 screenshots + E1–E4 live-stack run pending Neon network connectivity
 
+- **P7 — Integration, CI, Post-Deploy & Rollout Runbook**: **DONE (offline gates, CI, post-deploy, summary & runbook complete; live Neon `RUN_DB_TESTS=1` and E2E pending Neon connectivity)**
+  - Added `tests/test_p7_mode_integration.py` (demo 6 sample flows + production end-to-end without marker)
+  - Updated `scripts/post_deploy_check.py` (`CHECK_EMAIL`, `/api/bff/config` check, `CHECK_MODE=demo|production`, strict `403 gateway_required`) + `tests/test_day24_deploy_and_monitoring.py`
+  - Updated `.github/workflows/ci.yml` with P1–P7 offline & DB test suites (YAML validated)
+  - Added `web/e2e/p7-upgrade-flows.spec.ts` and updated `reports/e2e_report.md`
+  - Created `reports/production_upgrade_summary.md` and appended ordered stepwise live rollout + production checklist to `reports/deploy_runbook.md`
+
 ## Exact Next Step
-Re-run `npm --prefix web run e2e -- e2e/p6-redesign-shots.spec.ts -g "part [23]"` and `e1..e4` when Neon Postgres is reachable, then proceed to P7/P8.
+Run `RUN_DB_TESTS=1` and `npm --prefix web run e2e` when Neon Postgres is reachable, then proceed to P8 (final wrap-up / README / screenshots).

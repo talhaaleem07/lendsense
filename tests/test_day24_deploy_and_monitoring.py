@@ -572,6 +572,11 @@ def test_secret_scrubbing_and_deploy_configs_and_post_deploy_helpers(monkeypatch
                 json={"officer_id": "OFF-1", "role": "officer"},
                 headers={"x-content-type-options": "nosniff", "x-frame-options": "DENY", "cache-control": "no-store"},
             )
+        if path == "/api/bff/config":
+            return httpx.Response(
+                200,
+                json={"deployment_mode": "demo", "samples_enabled": True},
+            )
         if path == "/api/bff/applications" and req.method == "POST":
             return httpx.Response(201, json={"application_id": "APP-MOCK1"})
         if path == "/api/bff/applications/APP-MOCK1/documents":
@@ -601,3 +606,27 @@ def test_secret_scrubbing_and_deploy_configs_and_post_deploy_helpers(monkeypatch
     )
     assert any(r.step == "Login flood check (6 attempts)" and r.status_code == 429 for r in records)
     assert any(r.step == "GET .../review" and r.status_code == 200 for r in records)
+    assert any(r.step == "Web GET /api/bff/config" and r.status_code == 200 for r in records)
+
+    # Production mode skips sample application flow while preserving gateway & auth checks
+    def mock_prod_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/bff/config":
+            return httpx.Response(
+                200,
+                json={"deployment_mode": "production", "samples_enabled": False},
+            )
+        return mock_deploy_handler(req)
+
+    prod_records = run_post_deploy_check(
+        web_url="https://web.example.test",
+        api_url="https://api.example.test",
+        email="off1@example.test",
+        password="test-password-only",
+        flood_email="flood_user@example.test",
+        check_mode="production",
+        decide=False,
+        write_report=False,
+        transport=httpx.MockTransport(mock_prod_handler),
+    )
+    assert any(r.step == "Sample flow" and "skipped in production mode" in r.note for r in prod_records)
+    assert any(r.step == "API direct /applications (no gateway key)" and r.status_code == 403 for r in prod_records)
