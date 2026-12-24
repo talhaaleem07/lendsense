@@ -101,7 +101,7 @@ test("part 3: admin overview, monitoring, and users", async ({ page }) => {
   await page.screenshot({ path: join(OUT_DIR, "p6-admin-monitoring.png"), fullPage: false });
 
   await page.getByRole("tab", { name: "Users" }).click();
-  await expect(page.getByRole("button", { name: /Invite staff user/i })).toBeVisible({
+  await expect(page.getByRole("button", { name: /Invite user/i })).toBeVisible({
     timeout: 30_000,
   });
   await page.screenshot({ path: join(OUT_DIR, "p6-admin-users.png"), fullPage: false });
