@@ -83,10 +83,10 @@ def test_readme_key_results_match_results_summary_json() -> None:
 def test_readme_and_day25_doc_links_and_images_resolve() -> None:
     docs_to_check = [
         README_PATH,
-        PROJECT_ROOT / "reports" / "model_card.md",
-        PROJECT_ROOT / "reports" / "architecture.md",
+        PROJECT_ROOT / "docs" / "model_card.md",
+        PROJECT_ROOT / "docs" / "architecture.md",
         PROJECT_ROOT / "reports" / "claims_ledger_final.md",
-        PROJECT_ROOT / "reports" / "pre_public_audit.md",
+        PROJECT_ROOT / "docs" / "pre_public_audit.md",
     ]
     link_re = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
     for doc in docs_to_check:

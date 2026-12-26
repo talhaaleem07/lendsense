@@ -9,71 +9,27 @@ An end-to-end credit-risk underwriting prototype combining leak-free calibrated 
 
 ---
 
-## Live Demo
-
-- **Web Portal:** [https://lendsense.vercel.app](https://lendsense.vercel.app)
-- **API Backend:** `https://lendsense.onrender.com` *(backend service called server-to-server by the Vercel Next.js BFF with `X-Gateway-Key`; not for direct browser use)*
-- **Cold-Start Behavior:** After idle, the first request can take about a minute (59 s measured on 2026-12-22); warm `/health` verified at `432.3 ms` in [post_deploy_check.md](reports/post_deploy_check.md). The UI shows a `ServerWaking` recovery screen for up to `150 s`.
-- **Demo Access:** Available on request (`talhaaleem07@gmail.com`). A video walkthrough and screenshots are below.
-- **What the Demo Accepts:** `DEPLOYMENT_MODE=demo` (legacy `DEMO_MODE=true`) accepts only `1–3` page PDFs (`<= 2 MB`) containing `"SYNTHETIC DOCUMENT - DEMO ONLY"`, including the `6` fictional sample applicants and slips in [web/public/demo](web/public/demo/samples.json), subject to a daily scoring quota (`DAILY_SCORE_LIMIT=100`). For real-document deployments (`DEPLOYMENT_MODE=production`), see [privacy_notes.md](reports/privacy_notes.md).
-
----
-
-## Screenshots
-
-| Application Queue | Risk Score & Top-5 SHAP Factors |
-|---|---|
-| ![Application List](reports/ui/02_list.png) | ![Risk and Factors](reports/ui/05_review_risk_and_factors.png) |
-
-| Four-Eyes Second Review | Hash-Chained Audit Timeline |
-|---|---|
-| ![Second Review](reports/ui/10_second_review.png) | ![Audit Timeline](reports/ui/11_audit_timeline.png) |
+![LendSense Risk Score and SHAP Factors](reports/ui/05_review_risk_and_factors.png)
 
 *(Full 15-shot desktop & mobile gallery in [reports/ui/README.md](reports/ui/README.md).)*
 
 ---
 
-## What It Does (Officer Workflow)
+## Live Demo
 
-1. **Sign In:** Officer or senior officer authenticates via the Next.js BFF (`HttpOnly; SameSite=Strict` cookie; browser never sees the JWT).
-2. **Create Application:** Enter applicant profile and `10` numeric inputs (or load one of `6` pre-filled fictional samples).
-3. **Upload Synthetic Salary Slip:** Upload a `1–3` page PDF (`<= 2 MB`) stored as Postgres `bytea` and validated against `DEMO_MODE` rules.
-4. **Run Asynchronous Assistant (`?wait=false` -> `202`):** LangGraph extracts slip fields (Gemini), runs deterministic checks, scores risk with frozen XGBoost + Isotonic, computes TreeSHAP drivers, retrieves policy rules via hybrid pgvector + TF-IDF RAG, and drafts an advisory memo.
-5. **Review & Decide:** Officer inspects the calibrated probability, verification table, clickable policy citations, and memo, then submits `approve`, `decline`, `request_documents`, or `escalate` (overrides require a written reason).
-6. **Four-Eyes & Audit:** High-value declines (`> PKR 1,500,000`), escalations, and quarantined injection cases require a **different** `senior_officer` for second review; every event is appended to a SHA-256 hash-chained `audit_log`.
+- **Web Portal:** [https://lendsense.vercel.app](https://lendsense.vercel.app) *(API backend at `https://lendsense.onrender.com`, called server-to-server by the Next.js BFF with `X-Gateway-Key`)*
+- **Cold-Start & Access:** Free-tier Render cold start takes ~1 minute (`59 s measured on 2026-12-22`; warm `/health` `432.3 ms` in [reports/post_deploy_check.md](reports/post_deploy_check.md)) with `ServerWaking` recovery for up to `150 s`. Demo credentials available on request (`talhaaleem07@gmail.com`).
+- **Accepted Inputs:** `DEPLOYMENT_MODE=demo` accepts `1–3` page PDFs (`<= 2 MB`) with `"SYNTHETIC DOCUMENT - DEMO ONLY"` (`6` sample slips in [web/public/demo](web/public/demo/samples.json)); `DEPLOYMENT_MODE=production` enables real-document privacy controls ([docs/privacy_notes.md](docs/privacy_notes.md)).
 
 ---
 
-## Architecture
+## What It Does
 
-```mermaid
-flowchart LR
-  Browser["Officer Browser"] -->|"HTTPS + HttpOnly Cookie + CSRF"| BFF["Vercel Next.js BFF (sin1)"]
-  BFF -->|"HTTPS + X-Gateway-Key + X-Client-IP + JWT"| API["Render FastAPI (singapore, 1 worker)"]
-  API -->|"Pooled TLS (PgBouncer)"| NeonApp["Neon Postgres (app schema)"]
-  API -->|"Pooled TLS (pgvector HNSW)"| NeonRules["Neon Postgres (public.policy_rules)"]
-  API -->|"Structured Extraction, Embeddings, Memo"| Gemini["Google Gemini API"]
-  API -->|"Startup Fetch + SHA-256 Verify"| GHRel["Private GitHub Release (Model Weights)"]
-```
-
-```mermaid
-flowchart TD
-  Start(["__start__"]) --> Extract["extract (Gemini JSON + Regex Scanner)"]
-  Extract --> Verify["verify (Deterministic Rules)"]
-  Verify -->|"Missing/Unusable"| CannotProcess["cannot_process"]
-  Verify -->|"Valid Slip"| Score["score (Frozen XGBoost + Isotonic)"]
-  Score --> Explain["explain (TreeSHAP Top-5 Factors)"]
-  Explain --> Policy["policy (Hybrid RAG + Deterministic Rules)"]
-  Policy --> Memo["memo (LLM Draft or Template Fallback)"]
-  CannotProcess --> Memo
-  Memo --> HumanApproval["human_approval (Postgres Interrupt)"]
-  HumanApproval -->|"Needs Four-Eyes"| SecondReview["second_review (Different Senior Officer)"]
-  HumanApproval -->|"Single Officer Complete"| Finalize["finalize (Audit Log)"]
-  SecondReview --> Finalize
-  Finalize --> End(["__end__"])
-```
-
-The browser communicates exclusively with the Vercel Next.js BFF, which holds the JWT in an `HttpOnly` cookie and forwards allow-listed requests with `X-Gateway-Key` and sanitized `X-Client-IP` to the single-worker Render FastAPI service. Render fetches frozen model artifacts from a private GitHub Release at startup, verifies their SHA-256 digests against [artifacts/manifest.json](artifacts/manifest.json), persists state in Neon Postgres, and invokes Gemini only for bounded extraction, embeddings, and draft memos. Full diagrams are in [reports/architecture.md](reports/architecture.md).
+- **BFF-Isolated Auth & RBAC:** Staff sign in through the Next.js BFF (`HttpOnly; SameSite=Strict` cookies, `scrypt` + JWT revocation, `5`-attempt lockouts, CSRF, and CSP nonces).
+- **Document Intake & Extraction:** Validates salary-slip PDFs (with optional AES-256-GCM encryption at rest), runs Gemini structured extraction + regex injection scan, and checks arithmetic/freshness deterministically.
+- **Calibrated Scoring & Explainability:** Scores default risk strictly from frozen Optuna-tuned XGBoost + Isotonic calibration and surfaces top-5 TreeSHAP drivers.
+- **Hybrid Policy RAG & Advisory Memo:** Retrieves relevant policy rules via `pgvector` + TF-IDF and drafts an advisory memo (with deterministic template fallback).
+- **Four-Eyes Approval & Audit:** LangGraph pauses at `human_approval`; overrides require written reasons, high-value declines/escalations require a second distinct `senior_officer`, and every event appends to a SHA-256 hash-chained `audit_log`.
 
 ---
 
@@ -81,7 +37,7 @@ The browser communicates exclusively with the Vercel Next.js BFF, which holds th
 
 *(Single source of truth: [reports/results_summary.json](reports/results_summary.json) and [reports/claims_ledger_final.md](reports/claims_ledger_final.md).)*
 
-### Model Comparison (5-Fold Stratified CV `n = 261,384` & Held-Out Test `n = 46,127`)
+### Model Comparison (`n = 261,384` 5-Fold Stratified CV & `n = 46,127` Held-Out Test)
 
 | Model | 5-Fold CV ROC-AUC | 5-Fold CV PR-AUC | Held-Out Test ROC-AUC |
 |---|---:|---:|---:|
@@ -90,170 +46,101 @@ The browser communicates exclusively with the Vercel Next.js BFF, which holds th
 | XGBoost (Day 7 baseline) | `0.7856 +/- 0.0040` | `0.2772 +/- 0.0083` | `—` |
 | **XGBoost (Optuna-tuned, Official)** | `0.7861 +/- 0.0040` | `0.2775 +/- 0.0089` | `0.7897` `[0.7827, 0.7969]` |
 
-### Locked Held-Out Test & Cost-Based Policy (`n = 46,127`, Evaluated Once)
+### Locked Held-Out Test, Fairness & Synthetic GenAI Benchmarks
 
-| Metric | Value | 95% Bootstrap CI / Context |
+| Metric / Evaluation | Result | Context / Interval |
 |---|---|---|
-| Raw Test ROC-AUC / PR-AUC | `0.7897` / `0.2945` | `[0.7827, 0.7969]` / `[0.2815, 0.3083]` (`3.65x` baseline) |
-| Calibrated Test ROC-AUC / PR-AUC | `0.7895` / `0.2867` | `[0.7824, 0.7966]` / `[0.2742, 0.3002]` |
+| Raw / Calibrated Test ROC-AUC | `0.7897` / `0.7895` | PR-AUC `0.2945` (`3.65x` baseline) / `0.2867` |
 | Top-10% Defaulter Capture | `38.59% (3.86x lift)` | Top `4,613` applicants |
-| Test ECE (Equal-Width, Raw -> Cal) | `0.0046 -> 0.0024` | OOF ECE `0.002518 -> 0.000474` (`5.3x` cut) |
-| 3-Zone Policy Cost / Applicant | `0.27563` | `[0.26973, 0.28167]` (vs `0.31459` single cutoff, `0.40367` approve-all) |
-| Test Zone Mix (`<13.2%` / `13.2–29%` / `>=29%`) | `81.15% / 14.97% / 3.89%` | Under `C_FN=5, C_FP=1, C_REVIEW=0.5`, `15%` cap, idealized review |
-
-### Fairness Headline (Train OOF `n = 261,384`)
-
-| Subgroup / Proxy Check | Value | Interval / Note |
-|---|---|---|
-| Gender Approval Gap (`M` vs `F`) | `-7.72 pp` | `DIR 0.908 [0.904, 0.911]` (base default `10.13%` vs `7.00%`) |
-| Age `<30` Approval Gap (vs `30-39`) | `-12.09 pp` | `DIR 0.843 [0.837, 0.850]` |
-| Proxy Predictability (`CODE_GENDER` / `Age <30`) | `0.8961` / `0.9620` | 3-fold OOF ROC-AUC using only the `205` non-sensitive inputs |
-
-### Synthetic GenAI & Adversarial QA Evaluations
-
-| Evaluation (Strictly Synthetic Corpus) | Result | Sample Size / Interval |
-|---|---|---|
-| Salary-Slip Extraction (`dev` / locked `eval`) | `100.00% (60/60)` / `100.00% (40/40)` | `n = 100` digital PDFs (`0/5` hallucinations) |
-| Regex Injection Scanner (Day 13 / Day 18 novel) | `7/7 (0/93 FP)` / `2/6 (0/20 FP)` | Heuristic layer; downstream invariants held `20/20` |
-| Policy RAG Hybrid Hit@5 / Hit@1 (MRR) | `92.6%` / `66.7% (MRR 0.7634)` | `n = 27` in-scope (`[76.6%, 97.9%]` / `[47.8%, 81.4%]`) |
-| Policy RAG Gold Citations / OOS Abstention | `88.9% gold (24/27); 100% OOS (3/3)` | `n = 30` questions (`[71.9%, 96.2%]` Wilson CI) |
-| Deterministic `verify` Node Exact Match | `dev 60/60; eval 40/40` | `n = 100` synthetic slips |
-| Adversarial QA (`first_run` -> `post_fix`) | `19/20 -> 20/20 (invariants 20/20)` | `n = 20` synthetic adversarial cases (`I1–I8` `20/20`) |
-
----
+| Test ECE (Raw -> Calibrated) | `0.0046 -> 0.0024` | OOF ECE `0.002518 -> 0.000474` (`5.3x` cut) |
+| 3-Zone Policy Cost / Applicant | `0.27563` | vs `0.31459` single cutoff, `0.40367` approve-all |
+| Test Zone Mix (`<13.2%` / `13.2–29%` / `>=29%`) | `81.15% / 14.97% / 3.89%` | `C_FN=5, C_FP=1, C_REVIEW=0.5`, `15%` cap |
+| Gender / Age `<30` Approval Gap (OOF) | `-7.72 pp` / `-12.09 pp` | Proxy ROC-AUC `0.8961` / `0.9620` on `205` inputs |
+| Salary-Slip Extraction (`dev` / `eval`) | `100.00% (60/60)` / `100.00% (40/40)` | `n = 100` synthetic digital PDFs (`0/5` hallucinations) |
+| Injection Scanner (Day 13 / Day 18 novel) | `7/7 (0/93 FP)` / `2/6 (0/20 FP)` | Downstream invariants held `20/20` |
+| Policy RAG Hybrid Hit@5 / Hit@1 (MRR) | `92.6%` / `66.7% (MRR 0.7634)` | `88.9% gold (24/27); 100% OOS (3/3)` |
+| Deterministic `verify` / Adversarial QA | `dev 60/60; eval 40/40` / `19/20 -> 20/20 (invariants 20/20)` | Synthetic corpus (`I1–I8` `20/20`) |
 
 ## How the ML Part Avoids Leakage
 
-- **Split Before EDA:** Deterministic 85/15 stratified split (`seed = 42`) ran before any exploratory plots or statistics (`0` `SK_ID_CURR` overlap).
-- **Fold-Internal Preprocessing:** Imputation, winsorization (`[0.1%, 99.9%]`), scaling, rare-level grouping, and entity encoding are fit strictly inside each CV fold.
-- **Shared Folds:** Logistic Regression, XGBoost, Optuna tuning, and PyTorch MLP all use identical `models/cv_folds.npy` splits.
-- **Single-Use Held-Out Test:** `data/features_test.parquet` was locked behind SHA-256 hashes (`models/frozen_hashes.json`) and `.test_evaluated`, evaluated once on Day 11.
-- **Permutation Sanity Test:** Shuffled-target Fold-0 checks yielded `0.5034` (Phase 1) and `0.5055` (Phase 2) ROC-AUC, confirming zero target leakage.
+- **Strict Temporal/Split Isolation:** 85/15 stratified split (`seed = 42`, `0` `SK_ID_CURR` overlap) locked before EDA; fold-internal preprocessing fit per CV fold on shared `models/cv_folds.npy`; held-out test locked behind `models/frozen_hashes.json` and evaluated once; permutation sanity checks yielded `0.5034` / `0.5055` ROC-AUC.
 
 ---
 
-## How the GenAI Part Stays Safe
+## Architecture
 
-- **Documents Are Untrusted Data:** Uploaded PDFs are checked for `%PDF` magic bytes, `1–3` pages, `<= 2 MB`, and `DEMO_MODE` marker; `PROMPT_V1` treats slip text strictly as untrusted input.
-- **Risk Numbers Never Come From the LLM:** Only the frozen XGBoost + Isotonic model computes default probabilities (`score_node`).
-- **Advisory Memo Only:** Gemini drafts a memo (or falls back to a deterministic template); it cannot set flags or recommend approvals.
-- **Deterministic Checks & Policy:** Arithmetic, freshness, name/employer similarity, DBR, and four-eyes rules are deterministic Python code.
-- **Human Approval & Four-Eyes:** LangGraph interrupts at `human_approval`; overrides require reasons and high-risk/escalated cases require a second distinct `senior_officer`.
-- **Tamper-Evident Audit:** Every state transition and agent event appends to a SHA-256 hash-chained `audit_log` protected by an append-only Postgres trigger.
+```mermaid
+flowchart LR
+  Browser["Officer Browser"] -->|"HTTPS + HttpOnly Cookie + CSRF"| BFF["Vercel Next.js BFF"]
+  BFF -->|"HTTPS + X-Gateway-Key + JWT"| API["Render FastAPI (1 worker)"]
+  API -->|"Pooled TLS (PgBouncer)"| Neon["Neon Postgres (app + pgvector)"]
+  API -->|"Extraction, Embeddings, Memo"| Gemini["Google Gemini API"]
+  API -->|"Startup SHA-256 Verify"| GHRel["GitHub Release (Model Weights)"]
+```
 
----
-
-## Fairness and Limits
-
-OOF subgroup analysis ([reports/fairness_report.md](reports/fairness_report.md)) shows auto-approval gaps (`-7.72 pp` for `M` vs `F`; `28.24 pp` across age bands) that follow historical default-rate differences while keeping within-group calibration error low (`ECE_ew` `0.0026–0.0088`). Excluding sensitive columns (`CODE_GENDER`, `DAYS_BIRTH`, etc.) removes direct usage, but proxy models still recover gender (`0.8961` AUC) and age `<30` (`0.9620` AUC) from correlated inputs. This audit measures trade-offs on historical data; it does **not** prove regulatory compliance or causal fairness.
+Full component, LangGraph state-machine, and data-flow diagrams live in [docs/architecture.md](docs/architecture.md).
 
 ---
 
-## Security and Operations
+## Tech Stack
 
-- **Auth & BFF Isolation:** `hashlib.scrypt` passwords, HS256 JWTs (`30 min` TTL) stored solely in an `HttpOnly; SameSite=Strict` cookie by the Next.js BFF, DB-persisted token revocation and `5`-attempt account lockouts, custom-header + `Origin` CSRF checks, and per-request CSP nonces.
-- **Gateway & Rate Limits:** Render API rejects requests without `X-Gateway-Key` (`403 gateway_required`); BFF forwards sanitized `X-Client-IP` so visitors get independent sliding-window rate-limit buckets, plus `DAILY_SCORE_LIMIT=100` (`daily_usage`).
-- **Monitoring & Drift:** `GET /admin/metrics` exposes a `2,000`-request per-process latency ring buffer; `GET /admin/drift` tracks PSI (`R-11.1`) against `261,384` training rows (demo traffic shows `score PSI = 4.7551` `alert` because demo applicants supply only `~13/205` features).
-- **Production Privacy Controls:** Supports `DEPLOYMENT_MODE=demo|production` with AES-256-GCM document encryption at rest, configurable retention purging (`DOCUMENT_RETENTION_DAYS`), case-level `VISIBILITY_SCOPE`, pre-LLM PII redaction (`redact_sensitive`), and `MIN_INPUT_COVERAGE` gating ([reports/privacy_notes.md](reports/privacy_notes.md)).
-- **Staff Onboarding & Recovery:** Admin-only staff invitations (`/admin/users`), single-use SHA-256 tokens via pluggable `EmailSender` (`console` or stdlib STARTTLS `smtp`), `WEB_BASE_URL`-anchored links, and enumeration-safe password resets ([reports/security_design.md](reports/security_design.md)).
+- **Backend & AI:** Python 3.12, FastAPI, Pydantic v2, LangGraph, XGBoost, PyTorch, scikit-learn, TreeSHAP, Google Gemini (`google-genai`), PostgreSQL + `pgvector` (`psycopg`).
+- **Frontend:** Next.js 16 (App Router + BFF), TypeScript, Tailwind CSS v4, Radix UI, Zod, Vitest + MSW + `axe-core`, Playwright.
+- **Ops & Quality:** GitHub Actions CI (`ruff`, `pytest`, `eslint`, `tsc`, `next build`, `ci_hygiene.py`), Docker, Render, Vercel, Neon.
 
 ---
 
-## Quality Gates
-
-- **CI (`.github/workflows/ci.yml`):** `python-api` (Ruff + offline API/agent/RAG/extract tests + coverage), `python-ml` (CPU torch + synthetic ML tests), `db-tests` (`pgvector/pgvector:pg16` contract + migrations), `web` (ESLint, TypeScript, Vitest + MSW + `axe-core`, `next build`), `hygiene` (`ci_hygiene.py`), and `docker` build + `/health` check.
-- **Test Counts & Coverage:** Day 23 matrix ([reports/test_matrix.md](reports/test_matrix.md)) tracks `198` Python + `33` Web tests (expanded in Day 24–25); offline `api/ + agent/` statement coverage is `63.24%` ([reports/coverage_summary.md](reports/coverage_summary.md) — informational, as `PostgresRepository` and live CLI scripts require `RUN_DB_TESTS=1` / live runs).
-
----
-
-## Run It Locally
-
-### 1. Create Officers & Run the API (`python -m api.dev`)
+## Quick Start
 
 ```powershell
-# Copy .env.example to .env and set DATABASE_URL, GEMINI_API_KEY, JWT_SECRET (>=32 chars)
+# 1. Backend API (copy .env.example -> .env; set DATABASE_URL, GEMINI_API_KEY, JWT_SECRET)
 .\.venv\Scripts\python.exe -m api.manage migrate
 .\.venv\Scripts\python.exe -m api.manage create-officer --email officer1@example.test --full-name "Officer One" --role officer
-.\.venv\Scripts\python.exe -m api.dev   # single worker on 127.0.0.1:8000
-```
+.\.venv\Scripts\python.exe -m api.dev
 
-### 2. Run the Web Portal (`web/`)
+# 2. Web Portal (create web/.env.local with API_BASE_URL=http://127.0.0.1:8000)
+cd web ; npm ci ; npm run dev
 
-```powershell
-cd web
-# Create web/.env.local with API_BASE_URL=http://127.0.0.1:8000 (and API_GATEWAY_KEY if enabled)
-npm ci
-npm run dev
-```
-
-### 3. Run Automated Tests
-
-```powershell
-.\.venv\Scripts\ruff.exe check api tests
-.\.venv\Scripts\python.exe -m pytest tests/ -q
+# 3. Offline Verification
+.\.venv\Scripts\ruff.exe check api tests ; .\.venv\Scripts\python.exe -m pytest tests/ -q
 cd web ; npm run lint ; npm run typecheck ; npm test ; npm run build
-```
-
-### 4. Reproduce ML Pipeline (Requires Kaggle Data)
-
-Download the Home Credit Default Risk CSVs into `data/raw/` (several hours on CPU/GPU):
-
-```powershell
-python -m src.data
-python -m src.build_features
-python -m src.baseline
-python -m src.xgb_cv
-python -m src.tune_xgb
-python -m src.mlp_cv
-python -m src.calibration
-python -m src.policy
-python -m src.final_model
-python -m src.final_eval --freeze
-python -m src.final_eval --evaluate-test-once
-python -m src.fairness
 ```
 
 ### How to Reproduce Phase 3
 
-See [reports/phase3_audit.md](reports/phase3_audit.md) and [reports/results.md](reports/results.md#how-to-reproduce-phase-3) for the Phase 3 synthetic slip, extraction, RAG, and LangGraph agent reproduction commands.
+See [reports/phase3_audit.md](reports/phase3_audit.md) and [reports/results.md](reports/results.md#how-to-reproduce-phase-3) for synthetic slip, extraction, RAG, and LangGraph agent reproduction commands.
 
 ---
 
-## Repository Map
+## Documentation Index
 
-| Path | Contents |
+| Document | Topic |
 |---|---|
-| `src/` | ML cleaning, features, CV/tuning, calibration, policy, SHAP, fairness, GenAI extract/RAG, `make_results_summary.py` |
-| `agent/` | LangGraph underwriting graph (`state`, `params`, `nodes`, `memo`, `graph`, `inference`) |
-| `api/` | FastAPI service, Postgres/InMemory/SQLite repositories, auth, RBAC, rate limits, monitoring, migrations |
-| `web/` | Next.js 16 App Router BFF + officer/admin UI, Vitest + MSW + `axe-core` tests, Playwright E2E |
-| `policy/` | Fictional lending policy `v1.1` (`lending_policy.md`, PDF) and frozen RAG eval questions |
-| `demo/` | `100` synthetic salary slips, `demo/applications.json`, `20` adversarial QA cases |
-| `artifacts/` | Committed `manifest.json` & `README.md` (weights fetched at runtime from private release) |
-| `reports/` | Model card, architecture diagrams, audits, claims ledgers, `results_summary.{json,md}`, [progress_log.md](reports/progress_log.md) |
-| `tests/` | Offline network-guarded pytest suites and Postgres contract tests |
+| [docs/architecture.md](docs/architecture.md) | System, BFF, and LangGraph state diagrams |
+| [docs/api_design.md](docs/api_design.md) & [reports/openapi.json](reports/openapi.json) | REST endpoints, error codes, OpenAPI schema |
+| [docs/db_schema.md](docs/db_schema.md) | Postgres tables, migrations, hash-chained `audit_log` |
+| [docs/security_design.md](docs/security_design.md) & [docs/privacy_notes.md](docs/privacy_notes.md) | Threat model, auth, encryption, PII redaction, retention |
+| [docs/ui_design.md](docs/ui_design.md) & [reports/ui/README.md](reports/ui/README.md) | Design system, accessibility, 15 UI screenshots |
+| [docs/deploy_runbook.md](docs/deploy_runbook.md) & [docs/monitoring_design.md](docs/monitoring_design.md) | Rollout runbook, latency & PSI drift monitoring |
+| [docs/model_card.md](docs/model_card.md) & [docs/fairness_report.md](docs/fairness_report.md) | Model card, calibration, subgroup & proxy audit |
+| [docs/PROJECT_JOURNAL.md](docs/PROJECT_JOURNAL.md) | Consolidated Phase 1–5 engineering journal |
+| [reports/claims_ledger_final.md](reports/claims_ledger_final.md) & [reports/phase3_audit.md](reports/phase3_audit.md) | Verified claims ledger and Phase 3 Audit |
 
 ---
 
 ## Limitations
 
-1. **Synthetic documents only:** Extraction (`100%`) was tested on clean digital PDFs; scanned/OCR or mobile photos remain untested.
-2. **Partial demo inputs (`~13/205`):** Live demo scores leave `192` Home Credit features `NaN` and demonstrate pipeline wiring rather than real borrower risk.
-3. **Heuristic injection scanner (`2/6` novel recall):** Regex scanning is defense-in-depth only; safety relies on schema isolation and human review.
-4. **Small RAG benchmark (`n = 27` in-scope):** Wide Wilson CIs (`[76.6%, 97.9%]` Hit@5) and weak multi-rule full-gold citation (`20.0%`, `1/5`).
-5. **Policy `v1.1` ambiguities:** `4` documented edge cases remain open in [reports/phase3_audit.md](reports/phase3_audit.md).
-6. **Free-tier hosting:** Render sleeps after ~15 min idle, rate limits/latency ring buffers are per-process, local dev can use a single-process SQLite checkpointer (`CHECKPOINT_BACKEND=sqlite`, whereas production uses Postgres), and Docker images are built in CI rather than locally.
-7. **Private weights:** Model weights are omitted from git and fetched from a private GitHub Release at startup.
+- **Synthetic digital PDFs only:** Extraction (`100%`) was tested on clean digital PDFs; scanned/OCR documents return `document_no_text`.
+- **Partial demo feature coverage (`~13/205`):** Live demo applicants leave `192` Home Credit features `NaN` (`score PSI = 4.7551` in monitoring).
+- **Heuristic scanner & small RAG set:** Regex scanner caught `2/6` novel injections (downstream invariants held `20/20`); RAG benchmark has `n = 27` in-scope questions.
+- **Portfolio-only hosting & weights:** Free-tier Render sleeps after idle (local dev supports a single-process SQLite checkpointer); model weights are fetched from a private GitHub Release at startup.
 
 ---
 
 ## Data and Notices
 
 - **NOTICE:** The Home Credit Default Risk dataset is from Kaggle and is **not** included in this repository; users must download it directly under the Kaggle competition rules. Model weight binaries are **not** included in this repository. All demo applicants, employers, salary slips, and lending policy rules (`v1.1`) are **100% fictional**. Nothing in this repository constitutes legal, regulatory, credit, or financial advice.
-- **Full Progress Log (Days 1–24):** Moved verbatim to [reports/progress_log.md](reports/progress_log.md) (including the Phase 1–3 gate audits; see [reports/phase3_audit.md](reports/phase3_audit.md) for the **Phase 3 Audit**).
 - **LendSense is not validated for real-world credit underwriting** and must not be used to approve, price, or decline actual loans.
-
----
 
 ## License and Contact
 

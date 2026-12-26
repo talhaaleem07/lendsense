@@ -1,6 +1,6 @@
 # LendSense CV, LinkedIn & Portfolio Materials
 
-*(All metrics sourced from [results_summary.json](results_summary.json) and [claims_ledger_final.md](claims_ledger_final.md).)*
+*(All metrics sourced from [results_summary.json](../../../reports/results_summary.json) and [claims_ledger_final.md](../../../reports/claims_ledger_final.md).)*
 
 ---
 

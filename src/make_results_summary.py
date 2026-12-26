@@ -62,7 +62,7 @@ def build_summary_entries() -> list[SummaryEntry]:
 
     results_md = _read_text("reports/results.md")
     day3_md = _read_text("reports/day3_split_summary.md")
-    fairness_md = _read_text("reports/fairness_report.md")
+    fairness_md = _read_text("docs/fairness_report.md")
     extract_md = _read_text("reports/extraction_results.md")
     agent_test_md = _read_text("reports/agent_test_results.md")
     drift_md = _read_text("reports/drift_demo.md")
@@ -457,7 +457,7 @@ def build_summary_entries() -> list[SummaryEntry]:
         _regex_first(r"\| `M` \| 0\.908 [^|]+ \| (-?[0-9.]+ pp)", fairness_md),
         "DIR 0.908 [0.904, 0.911]",
         "n = 261,382 (F=172,058, M=89,324)",
-        "reports/fairness_report.md",
+        "docs/fairness_report.md",
         "Section 4A Gender Gaps",
         ("-7.72 pp",),
         "Male vs Female auto-approval gap is -7.72 pp (DIR 0.908), tracking historical default rates (10.13% vs 7.00%).",
@@ -468,7 +468,7 @@ def build_summary_entries() -> list[SummaryEntry]:
         _regex_first(r"\| `under 30` \| 0\.843 [^|]+ \| (-?[0-9.]+ pp)", fairness_md),
         "DIR 0.843 [0.837, 0.850]",
         "n = 38,621 (<30) vs 69,927 (30-39)",
-        "reports/fairness_report.md",
+        "docs/fairness_report.md",
         "Section 4B Age Band Gaps",
         ("-12.09 pp",),
         "Under-30 vs 30-39 auto-approval gap is -12.09 pp (DIR 0.843); overall age approval spread is 28.24 pp.",
@@ -480,7 +480,7 @@ def build_summary_entries() -> list[SummaryEntry]:
         or _regex_first(r"Predicting Excluded Gender[^\n]*ROC-AUC = ([0-9.]+)", fairness_md),
         None,
         "n = 261,382 (3-fold OOF)",
-        "reports/fairness_report.md",
+        "docs/fairness_report.md",
         "Section 6 Proxy Study",
         ("0.8961",),
         "Dropping CODE_GENDER does not prevent proxy reconstruction: 205 non-sensitive features predict gender at 0.8961 ROC-AUC.",
@@ -492,7 +492,7 @@ def build_summary_entries() -> list[SummaryEntry]:
         or _regex_first(r"Predicting Excluded Age Band[^\n]*ROC-AUC = ([0-9.]+)", fairness_md),
         None,
         "n = 261,384 (3-fold OOF)",
-        "reports/fairness_report.md",
+        "docs/fairness_report.md",
         "Section 6 Proxy Study",
         ("0.9620",),
         "205 non-sensitive features predict under-30 age at 0.9620 ROC-AUC via tenure/ID-publish proxies.",

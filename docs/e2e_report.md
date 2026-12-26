@@ -34,21 +34,21 @@ Total Playwright duration: **4 passed (`7.5 m`)**.
 
 All 15 screenshots (re-taken as cropped element/viewport shots on Day 25 via `npm run shots`) use strictly fictional demo applicants/documents with password fields masked (`1440x900` desktop / `390x844` mobile, all `<= 900 px` tall):
 
-- `01_login.png` (`1440x900`, `25.7 KB`): ![01_login](ui/01_login.png)
-- `02_list.png` (`1440x900`, `51.6 KB`): ![02_list](ui/02_list.png)
-- `03_new_application.png` (`1280x900`, `59.7 KB`): ![03_new_application](ui/03_new_application.png)
-- `04_document_upload.png` (`1232x444`, `29.8 KB`): ![04_document_upload](ui/04_document_upload.png)
-- `05_review_risk_and_factors.png` (`1232x457`, `35.2 KB`): ![05_review_risk_and_factors](ui/05_review_risk_and_factors.png)
-- `06_review_verification_and_citations.png` (`1232x900`, `106.5 KB`): ![06_review_verification_and_citations](ui/06_review_verification_and_citations.png)
-- `07_rule_dialog.png` (`576x156`, `4.5 KB`): ![07_rule_dialog](ui/07_rule_dialog.png)
-- `08_memo_and_decision.png` (`1232x900`, `93.3 KB`): ![08_memo_and_decision](ui/08_memo_and_decision.png)
-- `09_refusal_message.png` (`1232x659`, `48.0 KB`): ![09_refusal_message](ui/09_refusal_message.png)
-- `10_second_review.png` (`1232x733`, `53.1 KB`): ![10_second_review](ui/10_second_review.png)
-- `11_audit_timeline.png` (`1232x649`, `48.4 KB`): ![11_audit_timeline](ui/11_audit_timeline.png)
-- `12_admin_verify.png` (`1232x247`, `21.2 KB`): ![12_admin_verify](ui/12_admin_verify.png)
-- `13_admin_monitoring.png` (`1232x891`, `71.3 KB`): ![13_admin_monitoring](ui/13_admin_monitoring.png)
-- `14_mobile_list.png` (`390x844`, `42.8 KB`): ![14_mobile_list](ui/14_mobile_list.png)
-- `15_mobile_review.png` (`390x844`, `50.7 KB`): ![15_mobile_review](ui/15_mobile_review.png)
+- `01_login.png` (`1440x900`, `25.7 KB`): ![01_login](../reports/ui/01_login.png)
+- `02_list.png` (`1440x900`, `51.6 KB`): ![02_list](../reports/ui/02_list.png)
+- `03_new_application.png` (`1280x900`, `59.7 KB`): ![03_new_application](../reports/ui/03_new_application.png)
+- `04_document_upload.png` (`1232x444`, `29.8 KB`): ![04_document_upload](../reports/ui/04_document_upload.png)
+- `05_review_risk_and_factors.png` (`1232x457`, `35.2 KB`): ![05_review_risk_and_factors](../reports/ui/05_review_risk_and_factors.png)
+- `06_review_verification_and_citations.png` (`1232x900`, `106.5 KB`): ![06_review_verification_and_citations](../reports/ui/06_review_verification_and_citations.png)
+- `07_rule_dialog.png` (`576x156`, `4.5 KB`): ![07_rule_dialog](../reports/ui/07_rule_dialog.png)
+- `08_memo_and_decision.png` (`1232x900`, `93.3 KB`): ![08_memo_and_decision](../reports/ui/08_memo_and_decision.png)
+- `09_refusal_message.png` (`1232x659`, `48.0 KB`): ![09_refusal_message](../reports/ui/09_refusal_message.png)
+- `10_second_review.png` (`1232x733`, `53.1 KB`): ![10_second_review](../reports/ui/10_second_review.png)
+- `11_audit_timeline.png` (`1232x649`, `48.4 KB`): ![11_audit_timeline](../reports/ui/11_audit_timeline.png)
+- `12_admin_verify.png` (`1232x247`, `21.2 KB`): ![12_admin_verify](../reports/ui/12_admin_verify.png)
+- `13_admin_monitoring.png` (`1232x891`, `71.3 KB`): ![13_admin_monitoring](../reports/ui/13_admin_monitoring.png)
+- `14_mobile_list.png` (`390x844`, `42.8 KB`): ![14_mobile_list](../reports/ui/14_mobile_list.png)
+- `15_mobile_review.png` (`390x844`, `50.7 KB`): ![15_mobile_review](../reports/ui/15_mobile_review.png)
 
 ---
 

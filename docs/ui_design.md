@@ -217,9 +217,9 @@ Playwright specs `web/e2e/e1..e4*.spec.ts` and harness `web/scripts/e2e.mjs` →
 
 ## 10. P4 Design System, App Shell & Sign-in
 
-- **Design Tokens & Typography:** `Inter` via `next/font/google`, CSS custom properties (`light` + automatic `prefers-color-scheme: dark` with zero JS toggle/flash) mapped in Tailwind v4 `@theme inline` (`web/src/app/globals.css`, [ui_redesign_brief.md](ui_redesign_brief.md)).
-- **UI Primitives (`web/src/components/ui/`, [ui_components.md](ui_components.md)):** Upgraded with `class-variance-authority`, `tailwind-merge`, and Radix UI (`Dialog`, `DropdownMenu`, `Popover`, `Tooltip`, `VisuallyHidden`), including `BrandWordmark`, `PasswordInput` (Caps Lock hint), `ResponsiveTable`, `Stepper`, `Breadcrumbs`, `PageHeader`, `KeyValue`, `Stat`, and `Alert`.
-- **App Shell & Sign-in:** Sticky header with `/config` environment badge, Radix `DropdownMenu` account menu, `<768px` Radix `Dialog` slide-in mobile drawer (`44px` targets, route-change auto-close), split `/login` layout, and shared `PasswordPolicyChecklist` with strength meter across `/account/password`, `/accept-invite`, and `/reset-password` ([ui_redesign_notes.md](ui_redesign_notes.md)).
+- **Design Tokens & Typography:** `Inter` via `next/font/google`, CSS custom properties (`light` + automatic `prefers-color-scheme: dark` with zero JS toggle/flash) mapped in Tailwind v4 `@theme inline` (`web/src/app/globals.css`, [ui_redesign_brief.md](archive/ui_redesign_brief.md)).
+- **UI Primitives (`web/src/components/ui/`, [ui_components.md](archive/ui_components.md)):** Upgraded with `class-variance-authority`, `tailwind-merge`, and Radix UI (`Dialog`, `DropdownMenu`, `Popover`, `Tooltip`, `VisuallyHidden`), including `BrandWordmark`, `PasswordInput` (Caps Lock hint), `ResponsiveTable`, `Stepper`, `Breadcrumbs`, `PageHeader`, `KeyValue`, `Stat`, and `Alert`.
+- **App Shell & Sign-in:** Sticky header with `/config` environment badge, Radix `DropdownMenu` account menu, `<768px` Radix `Dialog` slide-in mobile drawer (`44px` targets, route-change auto-close), split `/login` layout, and shared `PasswordPolicyChecklist` with strength meter across `/account/password`, `/accept-invite`, and `/reset-password` ([ui_redesign_notes.md](archive/ui_redesign_notes.md)).
 
 ---
 
